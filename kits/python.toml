@@ -1,0 +1,16 @@
+name = "python"
+description = "Python work with pytest/ruff and package indexes reachable"
+mixin = ["base"]
+
+packages = ["python3-pip", "python3-venv", "build-essential", "libpq-dev"]
+
+[resources]
+cpus = 4
+ram_mib = 3072
+
+[env]
+PYTHONDONTWRITEBYTECODE = "1"
+PIP_DISABLE_PIP_VERSION_CHECK = "1"
+
+[network]
+allow = ["pypi.org", "files.pythonhosted.org"]

@@ -1,0 +1,28 @@
+[defaults]
+agent = "claude"
+cpus = 0
+ram_mib = 2048
+
+[runtime]
+name = "krun"
+kvm_device = "/dev/kvm"
+dns_use_tcp = true
+userns = "keep-id"
+cgroups = "disabled"
+
+[sandbox]
+hostname_suffix = "sbx"
+guest_home = "/home/agent"
+
+# Extra mounts copied into every sandbox. Read-only by default; add ":rw" to
+# let the sandbox write back to the host.
+[mounts]
+# "~/.agents/skills" = "/home/agent/.agents/skills:ro"
+
+[network]
+proxy = false
+proxy_port = 8899
+allow = []
+
+[env]
+passthrough = ["EDITOR", "TZ", "TERM", "LANG"]

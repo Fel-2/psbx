@@ -1,0 +1,20 @@
+name = "base"
+description = "Sensible defaults: 2 vCPU, 2 GiB, common network allowlist"
+
+[resources]
+cpus = 2
+ram_mib = 2048
+
+[network]
+allow = [
+  "api.anthropic.com",
+  "api.openai.com",
+  "generativelanguage.googleapis.com",
+  "github.com",
+  "codeload.github.com",
+  "objects.githubusercontent.com",
+  "registry.npmjs.org",
+  "pypi.org",
+  "files.pythonhosted.org",
+  "deb.debian.org",
+]

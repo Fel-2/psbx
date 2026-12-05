@@ -1,0 +1,15 @@
+name = "node"
+description = "Node/TypeScript work: bigger VM, node tooling, npm reachable"
+mixin = ["base"]
+
+packages = ["ripgrep", "jq"]
+
+[resources]
+cpus = 4
+ram_mib = 3072
+
+[env]
+NODE_ENV = "development"
+
+[network]
+allow = ["registry.yarnpkg.com", "nodejs.org"]

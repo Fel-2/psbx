@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+
+if [ -d /run/secrets ]; then
+  for f in /run/secrets/*; do
+    [ -f "$f" ] || continue
+    n=${f##*/}
+    case "$n" in
+      *[!A-Za-z0-9_]*) continue ;;
+    esac
+    v=$(cat "$f")
+    [ -n "$v" ] || continue
+    export "$n=$v"
+  done
+fi
+
+if [ -n "${PSBX_PROXY:-}" ]; then
+  export HTTP_PROXY="$PSBX_PROXY"
+  export HTTPS_PROXY="$PSBX_PROXY"
+  export http_proxy="$PSBX_PROXY"
+  export https_proxy="$PSBX_PROXY"
+  export NO_PROXY="localhost,127.0.0.1,::1"
+  export no_proxy="$NO_PROXY"
+fi
+
+if [ "${PSBX_SSH:-0}" = "1" ]; then
+  sudo -n mkdir -p /run/sshd 2>/dev/null || mkdir -p /run/sshd || true
+  /usr/sbin/ssh-keygen -A >/dev/null 2>&1 || true
+  /usr/sbin/sshd -p 22 \
+      -o PasswordAuthentication=no \
+      -o KbdInteractiveAuthentication=no \
+      -o PermitRootLogin=no \
+      -o PubkeyAuthentication=yes \
+      -o AuthorizedKeysFile=.ssh/authorized_keys \
+      -o UsePAM=no \
+      -o AllowTcpForwarding=yes \
+      -o X11Forwarding=no 2>/dev/null \
+    || echo "psbx: sshd failed to start; psbx exec/cp unavailable in this sandbox" >&2
+fi
+
+if [ "$#" -eq 0 ]; then
+  set -- bash -l
+fi
+
+if [ "$(id -u)" = "0" ] && [ "${PSBX_NO_DROP:-0}" != "1" ]; then
+  export HOME=/home/agent
+  exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all -- "$@"
+fi
+
+exec "$@"

@@ -1,0 +1,10 @@
+name = "readonly"
+description = "Tighter budget for exploratory runs: 1 vCPU, 1 GiB"
+mixin = ["base"]
+
+[resources]
+cpus = 1
+ram_mib = 1024
+
+[workspace]
+path = "same"
