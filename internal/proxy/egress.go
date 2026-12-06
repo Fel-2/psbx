@@ -5,10 +5,13 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"psbx/internal/paths"
 )
@@ -16,6 +19,7 @@ import (
 const egressScript = `#!/bin/sh
 set -eu
 ADDR="${1:-169.254.169.254:8899}"
+DNS="${2:-169.254.169.254:8898}"
 IP="${ADDR%%:*}"
 nft delete table inet psbx 2>/dev/null || true
 nft add table inet psbx
@@ -23,12 +27,14 @@ nft 'add chain inet psbx out { type nat hook output priority dstnat; policy acce
 nft add rule inet psbx out ip daddr "$IP" accept
 nft add rule inet psbx out tcp dport 80 dnat ip to "$ADDR"
 nft add rule inet psbx out tcp dport 443 dnat ip to "$ADDR"
+nft add rule inet psbx out udp dport 53 dnat ip to "$DNS"
+nft add rule inet psbx out tcp dport 53 dnat ip to "$DNS"
 `
 
 // EnsureEgressHook writes an OCI prestart hook that redirects guest egress to
 // the proxy from inside the container's network namespace. Prestart hooks run
 // before pivot_root, so the host's nft binary is reachable.
-func EnsureEgressHook(addr string) (string, error) {
+func EnsureEgressHook(addr, dnsAddr string) (string, error) {
 	dir := filepath.Join(paths.DataDir(), "hooks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -41,7 +47,7 @@ func EnsureEgressHook(addr string) (string, error) {
 		"version": "1.0.0",
 		"hook": map[string]any{
 			"path": script,
-			"args": []string{"psbx-egress", addr},
+			"args": []string{"psbx-egress", addr, dnsAddr},
 			"env":  []string{"PATH=/usr/bin:/usr/sbin:/bin:/sbin"},
 		},
 		"when":   map[string]any{"always": true},
@@ -173,4 +179,159 @@ func (p *Proxy) ListenTransparent() error {
 		return fmt.Errorf("cannot bind transparent proxy on %s: %w", p.Addr, err)
 	}
 	return p.ServeTransparent(ln)
+}
+
+// qname extracts the queried name from a DNS message.
+func qname(msg []byte) string {
+	if len(msg) < 13 {
+		return ""
+	}
+	var labels []string
+	i := 12
+	for i < len(msg) {
+		l := int(msg[i])
+		if l == 0 {
+			break
+		}
+		if l > 63 || i+1+l > len(msg) {
+			return ""
+		}
+		labels = append(labels, string(msg[i+1:i+1+l]))
+		i += 1 + l
+	}
+	return strings.Join(labels, ".")
+}
+
+// nxdomain rewrites a query into a response with RCODE 3.
+func nxdomain(msg []byte) []byte {
+	if len(msg) < 12 {
+		return nil
+	}
+	out := make([]byte, 12)
+	copy(out, msg[:12])
+	out[2] |= 0x80 // QR
+	out[3] = (out[3] & 0xF0) | 3
+	out[6], out[7], out[8], out[9] = 0, 0, 0, 0
+	out[10], out[11] = 0, 0
+	return out
+}
+
+// upstreamResolver reads the first nameserver from /etc/resolv.conf.
+func upstreamResolver() string {
+	data, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil {
+		return "9.9.9.9:53"
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "nameserver" {
+			return net.JoinHostPort(fields[1], "53")
+		}
+	}
+	return "9.9.9.9:53"
+}
+
+// ServeDNS answers only allowlisted names, so the proxy cannot be bypassed by
+// resolving a blocked host and connecting to its IP.
+func (p *Proxy) ServeDNS(addr string) error {
+	pc, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return fmt.Errorf("cannot bind dns proxy on %s: %w", addr, err)
+	}
+	upstream := upstreamResolver()
+	p.logf("dns filter on %s -> %s", addr, upstream)
+	buf := make([]byte, 1500)
+	for {
+		n, client, err := pc.ReadFrom(buf)
+		if err != nil {
+			return err
+		}
+		query := make([]byte, n)
+		copy(query, buf[:n])
+		name := qname(query)
+		if name != "" && !HostAllowed(name, p.Allow) {
+			p.logf("DENY dns %s", name)
+			if resp := nxdomain(query); resp != nil {
+				_, _ = pc.WriteTo(resp, client)
+			}
+			continue
+		}
+		p.logf("dns %s", name)
+		go func(q []byte, c net.Addr) {
+			conn, err := net.DialTimeout("udp", upstream, 5*time.Second)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			if _, err := conn.Write(q); err != nil {
+				return
+			}
+			reply := make([]byte, 1500)
+			n, err := conn.Read(reply)
+			if err != nil {
+				return
+			}
+			_, _ = pc.WriteTo(reply[:n], c)
+		}(query, client)
+	}
+}
+
+// ServeDNSTCP handles the TCP path, which TSI forces via dns-option use-vc.
+func (p *Proxy) ServeDNSTCP(addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("cannot bind dns tcp proxy on %s: %w", addr, err)
+	}
+	upstream := upstreamResolver()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go func(c net.Conn) {
+			defer c.Close()
+			for {
+				var length [2]byte
+				if _, err := io.ReadFull(c, length[:]); err != nil {
+					return
+				}
+				size := int(length[0])<<8 | int(length[1])
+				if size <= 0 || size > 4096 {
+					return
+				}
+				query := make([]byte, size)
+				if _, err := io.ReadFull(c, query); err != nil {
+					return
+				}
+				name := qname(query)
+				if name != "" && !HostAllowed(name, p.Allow) {
+					p.logf("DENY dns(tcp) %s", name)
+					resp := nxdomain(query)
+					if resp == nil {
+						return
+					}
+					_, _ = c.Write(append([]byte{0, byte(len(resp))}, resp...))
+					continue
+				}
+				p.logf("dns(tcp) %s", name)
+				up, err := net.DialTimeout("udp", upstream, 5*time.Second)
+				if err != nil {
+					return
+				}
+				_ = up.SetDeadline(time.Now().Add(5 * time.Second))
+				_, _ = up.Write(query)
+				reply := make([]byte, 4096)
+				n, err := up.Read(reply)
+				up.Close()
+				if err != nil {
+					return
+				}
+				out := append([]byte{byte(n >> 8), byte(n)}, reply[:n]...)
+				if _, err := c.Write(out); err != nil {
+					return
+				}
+			}
+		}(conn)
+	}
 }

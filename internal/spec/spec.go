@@ -501,7 +501,13 @@ func PrepareEgress(s *Spec) error {
 		return nil
 	}
 	addr := strings.TrimPrefix(strings.TrimPrefix(s.Proxy, "http://"), "https://")
-	dir, err := proxy.EnsureEgressHook(addr)
+	dnsAddr := addr
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		if n, convErr := strconv.Atoi(port); convErr == nil {
+			dnsAddr = net.JoinHostPort(host, strconv.Itoa(n+1))
+		}
+	}
+	dir, err := proxy.EnsureEgressHook(addr, dnsAddr)
 	if err != nil {
 		return err
 	}

@@ -1172,6 +1172,12 @@ func startProxy(p *podman.Podman, cfg config.Config, extra []string, transparent
 	px := &proxy.Proxy{Allow: allow, Addr: addr, Log: logger, CA: ca, Rules: resolveRules(p, cfg)}
 	go func() {
 		if transparent {
+			go func() {
+				if err := px.ServeDNS(fmt.Sprintf("127.0.0.1:%d", port+1)); err != nil {
+					fmt.Fprintf(os.Stderr, "psbx: dns filter unavailable: %v\n", err)
+				}
+			}()
+			go func() { _ = px.ServeDNSTCP(fmt.Sprintf("127.0.0.1:%d", port+1)) }()
 			_ = px.ServeTransparent(ln)
 			return
 		}
@@ -1217,6 +1223,12 @@ func cmdProxy(a *Args) error {
 		fmt.Printf("psbx: injecting %s on %s (sentinel %s)\n", rule.Secret, rule.Host, rule.Sentinel)
 	}
 	if a.Bool("transparent") {
+		go func() {
+			if err := px.ServeDNS(fmt.Sprintf("127.0.0.1:%d", port+1)); err != nil {
+				fmt.Fprintf(os.Stderr, "psbx: dns filter unavailable: %v\n", err)
+			}
+		}()
+		go func() { _ = px.ServeDNSTCP(fmt.Sprintf("127.0.0.1:%d", port+1)) }()
 		fmt.Printf("psbx: transparent mode — DNATed egress is intercepted by SNI\n")
 		return px.ListenTransparent()
 	}
