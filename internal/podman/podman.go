@@ -155,6 +155,12 @@ func (p *Podman) ImageExists(tag string) bool {
 	return err == nil
 }
 
+// Commit snapshots a container's filesystem into an image.
+func (p *Podman) Commit(container, tag string) error {
+	_, err := p.output("commit", container, tag)
+	return err
+}
+
 func (p *Podman) Build(tag, context, containerfile string) error {
 	return p.Stream("build", "-t", tag, "-f", containerfile, context)
 }

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,45 @@ import (
 
 const GuestHome = "/home/agent"
 
+type PortBinding struct {
+	Bind  string `json:"bind"`
+	Host  int    `json:"host"`
+	Guest int    `json:"guest"`
+}
+
+// ParsePort accepts PORT, HOST:GUEST or BIND:HOST:GUEST.
+func ParsePort(text string) (PortBinding, error) {
+	parts := strings.Split(text, ":")
+	bind := "127.0.0.1"
+	var hostText, guestText string
+	switch len(parts) {
+	case 1:
+		hostText, guestText = parts[0], parts[0]
+	case 2:
+		hostText, guestText = parts[0], parts[1]
+	case 3:
+		bind = parts[0]
+		if bind == "" || bind == "*" {
+			bind = "0.0.0.0"
+		}
+		hostText, guestText = parts[1], parts[2]
+	default:
+		return PortBinding{}, fmt.Errorf("bad port spec %q", text)
+	}
+	host, err := strconv.Atoi(hostText)
+	if err != nil {
+		return PortBinding{}, fmt.Errorf("bad port %q", text)
+	}
+	guest := host
+	if guestText != "" {
+		guest, err = strconv.Atoi(guestText)
+		if err != nil {
+			return PortBinding{}, fmt.Errorf("bad guest port in %q", text)
+		}
+	}
+	return PortBinding{Bind: bind, Host: host, Guest: guest}, nil
+}
+
 type Mount struct {
 	Host  string `json:"host"`
 	Guest string `json:"guest"`
@@ -31,21 +71,22 @@ type Mount struct {
 }
 
 type Meta struct {
-	Name           string   `json:"name"`
-	Agent          string   `json:"agent"`
-	Image          string   `json:"image"`
-	Workspace      string   `json:"workspace"`
-	GuestWorkspace string   `json:"guest_workspace"`
-	Command        []string `json:"command"`
-	Env            []string `json:"env"`
-	Mounts         []Mount  `json:"mounts"`
-	Secrets        []string `json:"secrets"`
-	CPUs           int      `json:"cpus"`
-	RAMMiB         int      `json:"ram_mib"`
-	Kits           []string `json:"kits"`
-	HooksDir       string   `json:"hooks_dir,omitempty"`
-	SSHPort        int      `json:"ssh_port"`
-	SSHKey         string   `json:"ssh_key"`
+	Name           string            `json:"name"`
+	Agent          string            `json:"agent"`
+	Image          string            `json:"image"`
+	Workspace      string            `json:"workspace"`
+	GuestWorkspace string            `json:"guest_workspace"`
+	Command        []string          `json:"command"`
+	Env            map[string]string `json:"env"`
+	Mounts         []Mount           `json:"mounts"`
+	Secrets        []string          `json:"secrets"`
+	CPUs           int               `json:"cpus"`
+	RAMMiB         int               `json:"ram_mib"`
+	Kits           []string          `json:"kits"`
+	Ports          []PortBinding     `json:"ports,omitempty"`
+	HooksDir       string            `json:"hooks_dir,omitempty"`
+	SSHPort        int               `json:"ssh_port"`
+	SSHKey         string            `json:"ssh_key"`
 }
 
 type Spec struct {
@@ -66,6 +107,7 @@ type Spec struct {
 	Proxy          string
 	Enforce        bool
 	HooksDir       string
+	Ports          []PortBinding
 	SSHPort        int
 	SSHKey         string
 	SSHPub         string
@@ -93,11 +135,10 @@ func (s *Spec) RAMAnnotation() int {
 }
 
 func (s *Spec) Meta() Meta {
-	env := make([]string, 0, len(s.Env))
-	for k := range s.Env {
-		env = append(env, k)
+	env := make(map[string]string, len(s.Env))
+	for k, v := range s.Env {
+		env[k] = v
 	}
-	sort.Strings(env)
 	kitNames := make([]string, 0, len(s.Kits))
 	for _, k := range s.Kits {
 		kitNames = append(kitNames, k.Name)
@@ -115,6 +156,7 @@ func (s *Spec) Meta() Meta {
 		CPUs:           s.CPUs,
 		RAMMiB:         s.RAMMiB,
 		Kits:           kitNames,
+		Ports:          s.Ports,
 		HooksDir:       s.HooksDir,
 		SSHPort:        s.SSHPort,
 		SSHKey:         s.SSHKey,
@@ -329,6 +371,13 @@ func CreateArgs(s *Spec) []string {
 		args = append(args, "-v", s.SSHPub+":"+GuestHome+"/.ssh/authorized_keys:ro")
 		args = append(args, "-e", "PSBX_SSH=1")
 	}
+	for _, pb := range s.Ports {
+		bind := pb.Bind
+		if bind == "" {
+			bind = "127.0.0.1"
+		}
+		args = append(args, "-p", fmt.Sprintf("%s:%d:%d", bind, pb.Host, pb.Guest))
+	}
 	for _, m := range s.Mounts {
 		args = append(args, "-v", fmt.Sprintf("%s:%s:%s", m.Host, m.Guest, m.Mode))
 	}
@@ -366,6 +415,43 @@ func CreateArgs(s *Spec) []string {
 }
 
 func nowUnix() int64 { return time.Now().Unix() }
+
+// FromMeta rebuilds a Spec from stored metadata, so a sandbox can be recreated
+// (for example to publish another port) without losing its configuration.
+func FromMeta(m Meta) (*Spec, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	agent, ok := agents.Get(m.Agent)
+	if !ok {
+		return nil, fmt.Errorf("unknown agent %q", m.Agent)
+	}
+	s := &Spec{
+		Name:           m.Name,
+		Agent:          agent,
+		Image:          m.Image,
+		Cfg:            cfg,
+		Workspace:      m.Workspace,
+		GuestWorkspace: m.GuestWorkspace,
+		Command:        m.Command,
+		Env:            map[string]string{},
+		Mounts:         m.Mounts,
+		Secrets:        m.Secrets,
+		CPUs:           m.CPUs,
+		RAMMiB:         m.RAMMiB,
+		Hostname:       fmt.Sprintf("%s.%s", m.Name, cfg.Sandbox.HostnameSuffix),
+		SSHPort:        m.SSHPort,
+		SSHKey:         m.SSHKey,
+		SSHPub:         m.SSHKey + ".pub",
+		HooksDir:       m.HooksDir,
+		Ports:          m.Ports,
+	}
+	for k, v := range m.Env {
+		s.Env[k] = v
+	}
+	return s, nil
+}
 
 // PrepareEgress generates the OCI hook that redirects guest egress to the
 // proxy. It must run before the sandbox metadata is written, because podman

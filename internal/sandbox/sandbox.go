@@ -343,8 +343,8 @@ func splitRemote(s string) (string, string, bool) {
 }
 
 func Copy(p *podman.Podman, src, dst string) error {
-	srcName, _, srcRemote := splitRemote(src)
-	dstName, _, dstRemote := splitRemote(dst)
+	srcName, srcPath, srcRemote := splitRemote(src)
+	dstName, dstPath, dstRemote := splitRemote(dst)
 	if srcRemote && dstRemote {
 		return fmt.Errorf("cannot copy between two sandboxes; stage through the host")
 	}
@@ -362,19 +362,50 @@ func Copy(p *podman.Podman, src, dst string) error {
 	if row.Status != "running" {
 		return fmt.Errorf("sandbox %q is %s, start it with: psbx start %s", row.Name, row.Status, row.Name)
 	}
-	args := []string{"-P", strconv.Itoa(port), "-i", key}
-	args = append(args, sshOpts...)
-	args = append(args, "-r")
-	rewrite := func(orig, name string, remote bool) string {
-		if !remote {
-			return orig
+	sshArgs := []string{"-p", strconv.Itoa(port), "-i", key}
+	sshArgs = append(sshArgs, sshOpts...)
+	sshArgs = append(sshArgs, "-o", "BatchMode=yes", sshUser+"@"+sshHost)
+
+	// tar over the ssh channel: works for files and trees, and needs no
+	// sftp-server inside the guest.
+	if srcRemote {
+		remote := fmt.Sprintf("tar -cf - -C %s %s", shellQuote(filepath.Dir(srcPath)), shellQuote(filepath.Base(srcPath)))
+		sshCmd := exec.Command("ssh", append(sshArgs, remote)...)
+		tarCmd := exec.Command("tar", "-xf", "-", "-C", filepath.Dir(dstPath))
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			return err
 		}
-		_, path, _ := splitRemote(orig)
-		return sshUser + "@" + sshHost + ":" + path
+		return pipe(tarCmd, sshCmd)
 	}
-	args = append(args, rewrite(src, srcName, srcRemote), rewrite(dst, dstName, dstRemote))
-	if err := stream("scp", args...); err != nil {
-		return fmt.Errorf("scp: %w", err)
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	remote := fmt.Sprintf("mkdir -p %s && tar -xf - -C %s", shellQuote(filepath.Dir(dstPath)), shellQuote(filepath.Dir(dstPath)))
+	sshCmd := exec.Command("ssh", append(sshArgs, remote)...)
+	tarCmd := exec.Command("tar", "-cf", "-", "-C", filepath.Dir(srcPath), filepath.Base(srcPath))
+	return pipe(sshCmd, tarCmd)
+}
+
+// pipe runs `src | dst`.
+func pipe(dst, src *exec.Cmd) error {
+	stdout, err := src.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	dst.Stdin = stdout
+	dst.Stderr = os.Stderr
+	src.Stderr = os.Stderr
+	if err := src.Start(); err != nil {
+		return err
+	}
+	if err := dst.Start(); err != nil {
+		return err
+	}
+	if err := src.Wait(); err != nil {
+		return fmt.Errorf("tar: %w", err)
+	}
+	if err := dst.Wait(); err != nil {
+		return fmt.Errorf("remote: %w", err)
 	}
 	return nil
 }

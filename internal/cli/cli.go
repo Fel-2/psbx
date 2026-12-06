@@ -33,7 +33,7 @@ import (
 const Version = "0.2.0"
 
 var aliases = map[string]string{
-	"n": "name", "k": "kit", "e": "env", "q": "quiet", "f": "force", "h": "help",
+	"n": "name", "k": "kit", "e": "env", "q": "quiet", "f": "force", "h": "help", "p": "publish",
 }
 
 var boolFlags = map[string]bool{
@@ -155,6 +155,8 @@ func Run(argv []string) int {
 		err = cmdShell(a, rest)
 	case "cp":
 		err = cmdCp(rest)
+	case "port":
+		err = cmdPort(a, rest)
 	case "stop":
 		err = cmdEach(rest, sandbox.Stop, "stopped")
 	case "start":
@@ -209,6 +211,8 @@ func usage() {
   psbx exec NAME -- CMD...     run a command inside the VM (over ssh)
   psbx shell [NAME]            interactive shell in the VM
   psbx cp SRC DST              NAME:/path on either side
+  psbx port add NAME [B:]H[:G]  publish a guest port on the host
+  psbx port ls|rm              list and remove published ports
   psbx stop|start|rm NAME...   lifecycle
   psbx prune                   remove every stopped sandbox
   psbx inspect NAME            how the sandbox is wired
@@ -347,6 +351,17 @@ func applyKitMCP(s *spec.Spec) {
 	}
 }
 
+func applyPublish(s *spec.Spec, items []string) error {
+	for _, item := range items {
+		pb, err := spec.ParsePort(item)
+		if err != nil {
+			return err
+		}
+		s.Ports = append(s.Ports, pb)
+	}
+	return nil
+}
+
 func cmdRun(a *Args, rest []string) error {
 	p, err := openPodman()
 	if err != nil {
@@ -365,6 +380,9 @@ func cmdRun(a *Args, rest []string) error {
 		s.Proxy = url
 	}
 	s.Enforce = a.Bool("enforce")
+	if err := applyPublish(s, a.List("publish")); err != nil {
+		return err
+	}
 	if _, found := sandbox.Find(p, s.Name); !found {
 		if err := sandbox.Create(p, s, false, a.Bool("quiet")); err != nil {
 			return err
@@ -392,6 +410,9 @@ func cmdCreate(a *Args, rest []string) error {
 		s.Proxy = url
 	}
 	s.Enforce = a.Bool("enforce")
+	if err := applyPublish(s, a.List("publish")); err != nil {
+		return err
+	}
 	if err := sandbox.Create(p, s, a.Bool("force"), a.Bool("quiet")); err != nil {
 		return err
 	}
@@ -532,6 +553,63 @@ func cmdCp(rest []string) error {
 		return fmt.Errorf("psbx cp SRC DST")
 	}
 	return sandbox.Copy(p, rest[0], rest[1])
+}
+
+func cmdPort(a *Args, rest []string) error {
+	p, err := openPodman()
+	if err != nil {
+		return err
+	}
+	sub := "ls"
+	if len(rest) > 0 {
+		sub = rest[0]
+	}
+	switch sub {
+	case "add":
+		if len(rest) < 3 {
+			return fmt.Errorf("psbx port add NAME [BIND:]HOST[:GUEST]")
+		}
+		fmt.Println("psbx: ports are published by podman, so the sandbox is recreated (filesystem is kept)")
+		pb, err := sandbox.AddPort(p, rest[1], rest[2], false)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("psbx: %s:%d -> %s:%d\n", pb.Bind, pb.Host, rest[1], pb.Guest)
+		return nil
+	case "ls":
+		name := ""
+		if len(rest) > 1 {
+			name = rest[1]
+		}
+		list, err := sandbox.ListPorts(p, name)
+		if err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			fmt.Println("no published ports")
+			return nil
+		}
+		table := [][]string{{"BIND", "HOST", "GUEST"}}
+		for _, pb := range list {
+			table = append(table, []string{pb.Bind, fmt.Sprint(pb.Host), fmt.Sprint(pb.Guest)})
+		}
+		printTable(table)
+		return nil
+	case "rm":
+		if len(rest) < 3 {
+			return fmt.Errorf("psbx port rm NAME HOSTPORT")
+		}
+		port, convErr := strconv.Atoi(rest[2])
+		if convErr != nil {
+			return fmt.Errorf("bad port %q", rest[2])
+		}
+		if err := sandbox.RemovePort(p, rest[1], port, false); err != nil {
+			return err
+		}
+		fmt.Printf("psbx: unpublished %d\n", port)
+		return nil
+	}
+	return fmt.Errorf("psbx port add|ls|rm")
 }
 
 func cmdEach(names []string, fn func(*podman.Podman, string) error, verb string) error {
