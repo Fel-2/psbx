@@ -295,4 +295,4 @@ internal/assets/files/   embedded Containerfile, entrypoint, kits
 - [docs/troubleshooting.md](docs/troubleshooting.md) — every quirk found so far
 - [docs/compatibility.md](docs/compatibility.md) — parity with Docker Sandboxes
 
-Not pushed to any remote.
+Remote: ssh://git@10.66.66.1:2223/fel/psbx.git
