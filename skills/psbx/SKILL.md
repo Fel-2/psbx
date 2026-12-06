@@ -118,3 +118,8 @@ psbx prune         # every stopped sandbox
 psbx df            # what they cost
 podman image prune # psbx images are localhost/psbx-*
 ```
+
+## Docs
+
+Full documentation lives in `~/Git/system/psbx/docs/`:
+architecture, security, kits, troubleshooting, compatibility.
