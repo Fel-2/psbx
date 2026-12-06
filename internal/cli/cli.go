@@ -38,7 +38,7 @@ var aliases = map[string]string{
 
 var boolFlags = map[string]bool{
 	"quiet": true, "json": true, "force": true, "dry-run": true,
-	"no-workspace": true, "proxy": true, "enforce": true, "transparent": true, "stdin": true, "help": true,
+	"no-workspace": true, "clone": true, "proxy": true, "enforce": true, "transparent": true, "stdin": true, "help": true,
 	"version": true,
 }
 
@@ -229,6 +229,7 @@ func usage() {
   psbx config                  resolved configuration
 
 run flags: -n/--name -k/--kit -e/--env --agent --cpus --ram --no-workspace
+           --clone (host repo read-only, agent gets a private clone) -p/--publish
            --proxy --allow -q/--quiet   (append "-- CMD" to override the agent)
 `)
 }
@@ -307,6 +308,7 @@ func buildSpec(a *Args, rest []string) (*spec.Spec, config.Config, error) {
 		RAMMiB:  a.IntOr("ram", 0),
 		Env:     env,
 		Command: a.Pass,
+		Clone:   a.Bool("clone"),
 	}
 	s, err := spec.Build(name, agentName, workspace, kitList, cfg, o)
 	return s, cfg, err

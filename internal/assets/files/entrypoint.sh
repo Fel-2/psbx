@@ -28,6 +28,18 @@ if [ -f "${PSBX_CA:-/psbx/ca.pem}" ]; then
     && update-ca-certificates >/dev/null 2>&1 || true
 fi
 
+if [ "${PSBX_CLONE:-0}" = "1" ] && [ -d /run/sandbox/source ]; then
+  target="${PSBX_WORKDIR:-/home/agent/workspace}"
+  if [ -z "$(ls -A "$target" 2>/dev/null)" ]; then
+    mkdir -p "$(dirname "$target")"
+    if git -c safe.directory='*' clone -q /run/sandbox/source "$target"; then
+      [ "$(id -u)" = "0" ] && chown -R 1000:1000 "$target"
+    else
+      echo "psbx: clone failed; the host repo is read-only at /run/sandbox/source" >&2
+    fi
+  fi
+fi
+
 if [ "${PSBX_SSH:-0}" = "1" ]; then
   mkdir -p /run/sshd 2>/dev/null || true
   command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -A >/dev/null 2>&1 || true

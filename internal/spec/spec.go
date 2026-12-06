@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"psbx/internal/agents"
+	"psbx/internal/assets"
 	"psbx/internal/config"
 	"psbx/internal/kits"
 	"psbx/internal/paths"
@@ -171,6 +173,7 @@ type Overrides struct {
 	Env     map[string]string
 	Command []string
 	Proxy   string
+	Clone   bool
 }
 
 // ExpandMount parses "host -> /guest:ro" style kit mount values.
@@ -309,6 +312,23 @@ func Build(name, agentName, workspace string, kitList []kits.Kit, cfg config.Con
 		s.Command = append([]string{}, o.Command...)
 	}
 
+	if o.Clone && s.Workspace != "" {
+		// the host repo becomes a read-only source; the agent gets its own copy
+		kept := s.Mounts[:0]
+		for _, m := range s.Mounts {
+			if m.Host == s.Workspace {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		s.Mounts = kept
+		s.Mounts = append(s.Mounts, Mount{Host: s.Workspace, Guest: "/run/sandbox/source", Mode: "ro"})
+		if kitWorkspace(kitList) == "" {
+			s.GuestWorkspace = GuestHome + "/workspace"
+		}
+		s.Env["PSBX_CLONE"] = "1"
+		s.Env["PSBX_WORKDIR"] = s.GuestWorkspace
+	}
 	for host, guest := range cfg.Mounts {
 		s.Mounts = append(s.Mounts, ExpandMount(host, guest))
 	}
@@ -366,6 +386,9 @@ func CreateArgs(s *Spec) []string {
 		args = append(args, "--dns-option", "use-vc")
 	}
 	args = append(args, "--shm-size", "512m")
+	if entrypoint, err := EnsureEntrypoint(); err == nil {
+		args = append(args, "-v", entrypoint+":/usr/local/bin/psbx-entrypoint:ro")
+	}
 	if s.SSHPort > 0 && s.SSHPub != "" {
 		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:22", s.SSHPort))
 		args = append(args, "-v", s.SSHPub+":"+GuestHome+"/.ssh/authorized_keys:ro")
@@ -451,6 +474,23 @@ func FromMeta(m Meta) (*Spec, error) {
 		s.Env[k] = v
 	}
 	return s, nil
+}
+
+// EnsureEntrypoint writes the embedded guest entrypoint to the data dir so it
+// can be mounted read-only. That way changing it never needs an image rebuild.
+func EnsureEntrypoint() (string, error) {
+	data, err := fs.ReadFile(assets.FS, "entrypoint.sh")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(paths.DataDir(), "entrypoint.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, data, 0o755); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // PrepareEgress generates the OCI hook that redirects guest egress to the
