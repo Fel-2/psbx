@@ -76,6 +76,18 @@ the container netns so TCP 80/443 cannot bypass the proxy. Injection rules in
 `~/.config/psbx/config.toml` swap a sentinel for the real secret host-side; the
 sandbox never holds the credential.
 
+## Ports, clones, kits
+
+```sh
+psbx run claude -p 8080         # publish guest 8080 on 127.0.0.1:8080
+psbx port ls|add|rm             # add/rm recreate the container (fs is committed)
+psbx run claude --clone         # host repo read-only, private clone in the VM
+psbx run claude -k github.com/owner/repo/kit.toml
+```
+
+`-k docker` gives a private podman engine over `/run/podman/podman.sock`; use
+`podman --remote` and `--network=host` (netavark bridge fails in the guest).
+
 ## Host gotchas on this machine
 
 - `psbx doctor` FAIL on **libkrunfw** means only `.so.6` is installed while

@@ -4,6 +4,7 @@ package images
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -32,6 +33,7 @@ func KitTag(agentName string, k kits.Kit) string {
 		"packages": k.Packages,
 		"image":    k.Image,
 		"env":      k.EnvOr(),
+		"files":    k.Files,
 	})
 	sum := sha256.Sum256(payload)
 	return fmt.Sprintf("localhost/psbx-kit-%s-%s:1", agentName, hex.EncodeToString(sum[:])[:12])
@@ -134,6 +136,12 @@ func EnsureKitImage(p *podman.Podman, agent agents.Agent, k kits.Kit, force, qui
 	}
 	if k.Image != "" && len(agent.Install) > 0 {
 		lines = append(lines, "RUN "+agentInstall(agent))
+	}
+	for path, content := range k.Files {
+		enc := base64.StdEncoding.EncodeToString([]byte(content))
+		lines = append(lines, fmt.Sprintf(
+			"RUN mkdir -p %s && printf %%s %s | base64 -d > %s && chmod 0644 %s && chown 1000:1000 %s",
+			filepath.Dir(path), enc, path, path, path))
 	}
 	lines = append(lines, "USER root", "ENV HOME=/home/agent", "CMD "+jsonArray(agent.Command))
 	cf := filepath.Join(ctx, "Containerfile")

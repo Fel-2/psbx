@@ -242,11 +242,39 @@ non-allowlisted host is refused.
 
 ### Honest limits
 
-- Only TCP 80/443 are redirected. DNS (UDP 53) is not, so DNS tunnelling is
-  still possible; so is any non-HTTP protocol.
+- TCP 80/443 and DNS (UDP+TCP 53) are redirected. Non-HTTP protocols are not,
+  and DNS filtering only covers queries that go through the redirect.
 - The transparent mode requires `nft` on the host.
 - `psbx exec` sessions do not inherit the container environment (sshd does not
   forward it), so the sentinel is visible to the agent process, not to exec.
+
+## Ports, clones, remote kits
+
+```sh
+psbx run claude -p 8080            # publish a guest port on 127.0.0.1:8080
+psbx run claude -p 0.0.0.0:8080:80 # bind, host port, guest port
+psbx port ls / psbx port add claude 9090 / psbx port rm claude 9090
+```
+
+Ports are published by podman, so `port add`/`rm` on a running sandbox commits
+its filesystem to an image and recreates the container — installed packages and
+files survive the swap.
+
+```sh
+psbx run claude --clone            # host repo read-only, agent gets a private clone
+```
+
+The host tree is mounted read-only at `/run/sandbox/source`; the agent works in
+`/home/agent/workspace`. Your working tree is never touched, so you can review a
+diff before merging it back.
+
+```sh
+psbx run claude -k github.com/owner/repo/kits/backend.toml
+psbx run claude -k https://example.com/kit.toml
+```
+
+Remote kits are fetched once and cached in `~/.local/share/psbx/kits-cache`.
+`psbx completion bash|zsh|fish` prints a completion script.
 
 ## MCP
 
@@ -299,8 +327,11 @@ Artix-specific, each cost real debugging time:
 
 - Cloud sandboxes and `sbx move` — local only.
 - `sbx tui`, scheduled runs, template registry.
-- Nested Docker parity: podman is installed in the guest with `vfs` storage, so
-  image builds work but are slow and disk-hungry.
+- Nested Docker parity: `-k docker` runs a root-owned podman service inside the
+  guest, reached over `/run/podman/podman.sock` (`CONTAINER_HOST` is exported).
+  Rootless podman cannot work there — `newuidmap` needs setuid, which virtiofs
+  drops. Storage is `vfs` (slow), and netavark's bridge ruleset fails in the
+  guest, so use `--network=host` for nested containers.
 
 ## Layout
 

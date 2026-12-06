@@ -1,5 +1,20 @@
 name = "docker"
-description = "Nested podman inside the guest, so the agent can build images (+~90 MiB)"
+description = "A private podman engine inside the guest, reached over a unix socket"
 mixin = ["build"]
 
-packages = ["podman", "fuse-overlayfs", "shadow"]
+packages = ["podman", "fuse-overlayfs", "shadow", "just-newuidmap-newgidmap", "nftables", "slirp4netns"]
+
+[env]
+PSBX_ENGINE = "1"
+CONTAINER_HOST = "unix:///run/podman/podman.sock"
+DOCKER_HOST = "unix:///run/podman/podman.sock"
+
+[files]
+"/etc/containers/storage.conf" = '''
+[storage]
+driver = "vfs"
+'''
+"/etc/containers/containers.conf" = '''
+[network]
+default_network = "host"
+'''

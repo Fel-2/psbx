@@ -40,6 +40,16 @@ if [ "${PSBX_CLONE:-0}" = "1" ] && [ -d /run/sandbox/source ]; then
   fi
 fi
 
+if [ "${PSBX_ENGINE:-0}" = "1" ] && [ "$(id -u)" = "0" ]; then
+  mkdir -p /run/podman
+  env -u CONTAINER_HOST -u DOCKER_HOST podman system service --time=0 unix:///run/podman/podman.sock >/tmp/engine.log 2>&1 &
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -S /run/podman/podman.sock ] && break
+    sleep 0.3
+  done
+  chmod 0666 /run/podman/podman.sock 2>/dev/null || true
+fi
+
 if [ "${PSBX_SSH:-0}" = "1" ]; then
   mkdir -p /run/sshd 2>/dev/null || true
   command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -A >/dev/null 2>&1 || true

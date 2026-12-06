@@ -270,9 +270,23 @@ func Exec(p *podman.Podman, name string, command []string, forceTTY *bool) error
 		args = append(args, "-o", "BatchMode=yes")
 	}
 	args = append(args, sshUser+"@"+sshHost)
+	meta := ReadMeta(row.Name)
 	remote := quoteAll(command)
-	if ws := ReadMeta(row.Name).GuestWorkspace; ws != "" {
+	if ws := meta.GuestWorkspace; ws != "" {
 		remote = "cd " + shellQuote(ws) + " 2>/dev/null; " + remote
+	}
+	// sshd does not forward the container environment, so replay it here.
+	if len(meta.Env) > 0 {
+		keys := make([]string, 0, len(meta.Env))
+		for k := range meta.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var prefix strings.Builder
+		for _, k := range keys {
+			fmt.Fprintf(&prefix, "export %s=%s; ", k, shellQuote(meta.Env[k]))
+		}
+		remote = prefix.String() + remote
 	}
 	args = append(args, remote)
 	if err := stream("ssh", args...); err != nil {

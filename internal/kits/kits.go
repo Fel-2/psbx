@@ -47,6 +47,7 @@ type Kit struct {
 	Mixin       any               `toml:"mixin"`
 	Env         map[string]string `toml:"env"`
 	Mounts      map[string]string `toml:"mounts"`
+	Files       map[string]string `toml:"files"`
 	Resources   Resources         `toml:"resources"`
 	Workspace   Workspace         `toml:"workspace"`
 	Network     Network           `toml:"network"`
@@ -282,6 +283,16 @@ func Merge(base, overlay Kit) Kit {
 			merged[k] = v
 		}
 		out.Env = merged
+	}
+	if overlay.Files != nil {
+		merged := map[string]string{}
+		for k, v := range out.Files {
+			merged[k] = v
+		}
+		for k, v := range overlay.Files {
+			merged[k] = v
+		}
+		out.Files = merged
 	}
 	if overlay.Mounts != nil {
 		merged := map[string]string{}
