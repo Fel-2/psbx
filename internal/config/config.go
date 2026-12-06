@@ -30,10 +30,18 @@ type Sandbox struct {
 	GuestHome      string `toml:"guest_home"`
 }
 
+type Inject struct {
+	Host   string `toml:"host"`
+	Header string `toml:"header"`
+	Secret string `toml:"secret"`
+	Prefix string `toml:"prefix"`
+}
+
 type Network struct {
 	Proxy     bool     `toml:"proxy"`
 	Allow     []string `toml:"allow"`
 	ProxyPort int      `toml:"proxy_port"`
+	Inject    []Inject `toml:"inject"`
 }
 
 type Env struct {

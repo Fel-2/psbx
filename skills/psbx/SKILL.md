@@ -72,8 +72,8 @@ A kit sets `image`, `packages`, `agent`, `command`, `env`, `mounts`,
   `--cgroups=disabled` and are bounded by the krun annotations instead. Do not
   "fix" this by adding `--memory`, it makes every start fail.
 - `sudo` inside a sandbox cannot work (virtiofs drops setuid). Do not tell the
-  user to apt-install things with sudo in the guest; the agent already runs with
-  what the image ships.
+  user to install things with sudo in the guest; the agent already runs with what
+  the image ships. The guest is Wolfi, so extra packages come from kits (apk).
 
 ## Cleanup
 

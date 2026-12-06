@@ -90,8 +90,8 @@ func EnsureAgent(p *podman.Podman, agent agents.Agent, force, quiet bool) (strin
 	}
 	ctx := filepath.Join(paths.BuildDir(), "agent-"+agent.Name)
 	lines := []string{"FROM " + BaseTag, "USER root"}
-	for _, step := range agent.Install {
-		lines = append(lines, "RUN "+step)
+	if len(agent.Install) > 0 {
+		lines = append(lines, "RUN "+agentInstall(agent))
 	}
 	lines = append(lines, "USER root", "ENV HOME=/home/agent", "CMD "+jsonArray(agent.Command))
 	cf := filepath.Join(ctx, "Containerfile")
@@ -130,13 +130,10 @@ func EnsureKitImage(p *podman.Podman, agent agents.Agent, k kits.Kit, force, qui
 	ctx := filepath.Join(paths.BuildDir(), "kit-"+strings.ReplaceAll(strings.TrimSuffix(tag, ":1"), "/", "-"))
 	lines := []string{"FROM " + parent, "USER root"}
 	if len(k.Packages) > 0 {
-		lines = append(lines, "RUN apt-get update && apt-get install -y --no-install-recommends "+
-			strings.Join(k.Packages, " ")+" && rm -rf /var/lib/apt/lists/*")
+		lines = append(lines, "RUN apk add --no-cache "+strings.Join(k.Packages, " "))
 	}
-	if k.Image != "" {
-		for _, step := range agent.Install {
-			lines = append(lines, "RUN "+step)
-		}
+	if k.Image != "" && len(agent.Install) > 0 {
+		lines = append(lines, "RUN "+agentInstall(agent))
 	}
 	lines = append(lines, "USER root", "ENV HOME=/home/agent", "CMD "+jsonArray(agent.Command))
 	cf := filepath.Join(ctx, "Containerfile")
@@ -150,6 +147,17 @@ func EnsureKitImage(p *podman.Podman, agent agents.Agent, k kits.Kit, force, qui
 		return "", err
 	}
 	return tag, nil
+}
+
+// agentInstall keeps the npm cache out of the layer and runs any postinstall
+// step npm skips on Wolfi. The cache purge comes first so a postinstall that
+// populates a cache directory is not deleted afterwards.
+func agentInstall(agent agents.Agent) string {
+	steps := append([]string{}, agent.Install...)
+	steps = append(steps, "npm cache clean --force", "rm -rf /root/.npm /tmp/* /root/.cache")
+	steps = append(steps, agent.PostInstall...)
+	steps = append(steps, "chown -R 1000:1000 /home/agent")
+	return strings.Join(steps, " && ")
 }
 
 func jsonArray(items []string) string {

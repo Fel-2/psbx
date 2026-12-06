@@ -1,30 +1,35 @@
-FROM {{BASE}}
+# psbx guest base: Wolfi (Chainguard) + Node 22 + git.
+#
+# Wolfi is glibc (2.44), 18.7 MB of base, rebuilt continuously, and its package
+# set is newer than Arch's while being assembled for containers. That matters
+# because codex and opencode ship glibc-linked native binaries: a musl base
+# (Alpine) would break them.
+#
+# We own the *assembly* (which packages), not the maintenance: glibc, openssl
+# and node are patched upstream by Chainguard.
+#
+# Deliberately absent (install them with a kit instead):
+#   build-base, python3   -> -k build
+#   podman, fuse-overlayfs -> -k docker
+#   strace, lsof, file    -> -k debug
 
-ARG DEBIAN_FRONTEND=noninteractive
+FROM cgr.dev/chainguard/wolfi-base:latest
+
 ENV LANG=C.UTF-8 \
     SHELL=/bin/bash \
     npm_config_update_notifier=false \
     npm_config_fund=false \
     npm_config_audit=false
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl wget git openssh-client openssh-server less nano \
-      ripgrep jq python3 python3-venv xz-utils unzip tar \
-      build-essential pkg-config \
-      sudo podman uidmap passt socat procps iproute2 nftables util-linux \
- && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache \
+      nodejs-22 npm git openssh-server socat bash ca-certificates shadow procps
 
-RUN groupmod -n agent node \
- && usermod -l agent -d /home/agent -m node \
+RUN useradd -m -u 1000 -s /bin/bash -d /home/agent agent \
  && echo 'agent:psbx-password-auth-disabled' | chpasswd \
  && printf 'agent:100000:65536\n' > /etc/subuid \
  && printf 'agent:100000:65536\n' > /etc/subgid \
- && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
- && chmod 0440 /etc/sudoers.d/agent \
- && mkdir -p /home/agent/workspace /home/agent/.config/containers /home/agent/.ssh /run/sshd \
+ && mkdir -p /home/agent/workspace /home/agent/.config/containers /home/agent/.ssh /run/sshd /usr/local/bin \
  && chmod 0700 /home/agent/.ssh \
- && printf '[storage]\ndriver = "vfs"\n' > /home/agent/.config/containers/storage.conf \
  && chown -R 1000:1000 /home/agent
 
 COPY entrypoint.sh /usr/local/bin/psbx-entrypoint

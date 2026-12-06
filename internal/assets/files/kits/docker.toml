@@ -1,0 +1,5 @@
+name = "docker"
+description = "Nested podman inside the guest, so the agent can build images (+~90 MiB)"
+mixin = ["build"]
+
+packages = ["podman", "fuse-overlayfs", "shadow"]

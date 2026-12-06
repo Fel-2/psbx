@@ -1,0 +1,12 @@
+name = "build"
+description = "Compilers and Python for agents that need to build things (+~180 MiB)"
+
+packages = [
+  "build-base",
+  "python3",
+  "py3-pip",
+  "unzip",
+  "xz",
+  "autoconf",
+  "automake",
+]

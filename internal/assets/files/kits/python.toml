@@ -1,8 +1,8 @@
 name = "python"
 description = "Python work with pytest/ruff and package indexes reachable"
-mixin = ["base"]
+mixin = ["base", "build"]
 
-packages = ["python3-pip", "python3-venv", "build-essential", "libpq-dev"]
+packages = ["python3", "py3-pip", "python3-dev"]
 
 [resources]
 cpus = 4

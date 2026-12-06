@@ -23,10 +23,15 @@ if [ -n "${PSBX_PROXY:-}" ]; then
   export no_proxy="$NO_PROXY"
 fi
 
+if [ -f "${PSBX_CA:-/psbx/ca.pem}" ]; then
+  cp "$PSBX_CA" /usr/local/share/ca-certificates/psbx-ca.crt 2>/dev/null \
+    && update-ca-certificates >/dev/null 2>&1 || true
+fi
+
 if [ "${PSBX_SSH:-0}" = "1" ]; then
   mkdir -p /run/sshd 2>/dev/null || true
-  /usr/sbin/ssh-keygen -A >/dev/null 2>&1 || true
-  /usr/sbin/sshd -p 22 \
+  command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -A >/dev/null 2>&1 || true
+  "$(command -v sshd || echo /usr/sbin/sshd)" -p 22 \
       -o PasswordAuthentication=no \
       -o KbdInteractiveAuthentication=no \
       -o PermitRootLogin=no \
@@ -44,7 +49,7 @@ fi
 
 if [ "$(id -u)" = "0" ] && [ "${PSBX_NO_DROP:-0}" != "1" ]; then
   export HOME=/home/agent
-  exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all -- "$@"
+  exec su -s /bin/sh agent -c 'exec "$0" "$@"' "$@"
 fi
 
 exec "$@"

@@ -265,6 +265,13 @@ func Build(name, agentName, workspace string, kitList []kits.Kit, cfg config.Con
 	for host, guest := range cfg.Mounts {
 		s.Mounts = append(s.Mounts, ExpandMount(host, guest))
 	}
+	for _, rel := range agent.ConfigPaths {
+		s.Mounts = append(s.Mounts, Mount{
+			Host:  filepath.Join(paths.SandboxDir(s.Name), "home", rel),
+			Guest: GuestHome + "/" + rel,
+			Mode:  "rw",
+		})
+	}
 	for _, name := range cfg.Env.Passthrough {
 		if v := os.Getenv(name); v != "" {
 			s.Env[name] = v
@@ -333,6 +340,14 @@ func CreateArgs(s *Spec) []string {
 	}
 	if s.Proxy != "" {
 		args = append(args, "-e", "PSBX_PROXY="+s.Proxy)
+	}
+	if len(s.Cfg.Network.Inject) > 0 {
+		caPath := filepath.Join(paths.ConfigDir(), "ca", "ca.pem")
+		if _, err := os.Stat(caPath); err == nil {
+			args = append(args, "-v", caPath+":/psbx/ca.pem:ro")
+			args = append(args, "-e", "NODE_EXTRA_CA_CERTS=/psbx/ca.pem")
+			args = append(args, "-e", "PSBX_CA=/psbx/ca.pem")
+		}
 	}
 	args = append(args, s.Image)
 	args = append(args, s.Command...)
@@ -453,10 +468,10 @@ func copyTree(src, dst string) error {
 			return nil
 		}
 		name := d.Name()
-		if d.IsDir() && (name == "cache" || name == "node_modules" || name == ".git") {
+		if d.IsDir() && skipSeedDir(name) {
 			return filepath.SkipDir
 		}
-		if !d.IsDir() && strings.HasSuffix(name, ".log") {
+		if !d.IsDir() && skipSeedFile(name) {
 			return nil
 		}
 		target := filepath.Join(dst, rel)
@@ -469,6 +484,28 @@ func copyTree(src, dst string) error {
 		}
 		return copyFile(path, target, info.Mode().Perm())
 	})
+}
+
+// Seeding carries credentials and config, never runtime state: a sandbox should
+// not inherit logs, caches or a multi-hundred-megabyte session database.
+func skipSeedDir(name string) bool {
+	switch name {
+	case "cache", "node_modules", ".git", "log", "logs", "repos", "bin", "tmp", "projects", "snapshot", "storage", "blob":
+		return true
+	}
+	return false
+}
+
+func skipSeedFile(name string) bool {
+	switch {
+	case strings.HasSuffix(name, ".log"),
+		strings.HasSuffix(name, ".db"),
+		strings.HasSuffix(name, ".db-shm"),
+		strings.HasSuffix(name, ".db-wal"),
+		strings.HasSuffix(name, ".sqlite"):
+		return true
+	}
+	return false
 }
 
 func copyFile(src, dst string, perm os.FileMode) error {

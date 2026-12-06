@@ -7,6 +7,7 @@ type Agent struct {
 	Name        string
 	Description string
 	Install     []string
+	PostInstall []string
 	Command     []string
 	ConfigPaths []string
 	Env         []string
@@ -17,6 +18,7 @@ var All = []Agent{
 		Name:        "claude",
 		Description: "Claude Code (Anthropic)",
 		Install:     []string{"npm install -g @anthropic-ai/claude-code"},
+		PostInstall: []string{`cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs`},
 		Command:     []string{"claude", "--dangerously-skip-permissions"},
 		ConfigPaths: []string{".claude", ".claude.json"},
 		Env: []string{
@@ -54,6 +56,7 @@ var All = []Agent{
 		Name:        "opencode",
 		Description: "opencode",
 		Install:     []string{"npm install -g opencode-ai"},
+		PostInstall: []string{`cd "$(npm root -g)/opencode-ai" && node postinstall.mjs`},
 		Command:     []string{"opencode"},
 		ConfigPaths: []string{".local/share/opencode", ".config/opencode", ".local/state/opencode"},
 		Env: []string{

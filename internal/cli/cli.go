@@ -182,6 +182,8 @@ func Run(argv []string) int {
 		err = cmdMcp(a, rest)
 	case "proxy":
 		err = cmdProxy(a)
+	case "ca":
+		err = cmdCA()
 	case "config":
 		err = cmdConfig()
 	case "version":
@@ -355,7 +357,7 @@ func cmdRun(a *Args, rest []string) error {
 	}
 	warnMemory(s)
 	if a.Bool("proxy") {
-		url, err := startProxy(cfg, a.List("allow"))
+		url, err := startProxy(p, cfg, a.List("allow"))
 		if err != nil {
 			return err
 		}
@@ -1019,7 +1021,31 @@ func cmdMcp(a *Args, rest []string) error {
 	return fmt.Errorf("psbx mcp ls|init|enable|disable|serve|snippet")
 }
 
-func startProxy(cfg config.Config, extra []string) (string, error) {
+func resolveRules(p *podman.Podman, cfg config.Config) []proxy.InjectRule {
+	var rules []proxy.InjectRule
+	for _, inj := range cfg.Network.Inject {
+		if inj.Host == "" || inj.Secret == "" {
+			continue
+		}
+		value, err := p.SecretValue(inj.Secret)
+		if err != nil || value == "" {
+			fmt.Fprintf(os.Stderr, "psbx: inject rule for %s needs secret %s (run: psbx secret set %s)\n",
+				inj.Host, inj.Secret, inj.Secret)
+			continue
+		}
+		rules = append(rules, proxy.InjectRule{
+			Host:     inj.Host,
+			Header:   inj.Header,
+			Secret:   inj.Secret,
+			Prefix:   inj.Prefix,
+			Sentinel: proxy.Sentinel(inj.Secret),
+			Value:    value,
+		})
+	}
+	return rules
+}
+
+func startProxy(p *podman.Podman, cfg config.Config, extra []string) (string, error) {
 	allow := append([]string{}, cfg.Network.Allow...)
 	allow = append(allow, extra...)
 	port := cfg.Network.ProxyPort
@@ -1035,7 +1061,11 @@ func startProxy(cfg config.Config, extra []string) (string, error) {
 	if f, err := os.OpenFile(filepath.Join(paths.StateDir(), "proxy.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 		logger = log.New(f, "", log.LstdFlags)
 	}
-	px := &proxy.Proxy{Allow: allow, Addr: addr, Log: logger}
+	ca, err := proxy.LoadOrCreateCA(filepath.Join(paths.ConfigDir(), "ca"))
+	if err != nil {
+		return "", err
+	}
+	px := &proxy.Proxy{Allow: allow, Addr: addr, Log: logger, CA: ca, Rules: resolveRules(p, cfg)}
 	go func() { _ = px.Serve(ln) }()
 	return "http://" + addr, nil
 }
@@ -1057,13 +1087,40 @@ func cmdProxy(a *Args) error {
 	if port == 0 {
 		port = 8899
 	}
+	p, err := openPodman()
+	if err != nil {
+		return err
+	}
+	ca, err := proxy.LoadOrCreateCA(filepath.Join(paths.ConfigDir(), "ca"))
+	if err != nil {
+		return err
+	}
+	rules := resolveRules(p, cfg)
 	px := &proxy.Proxy{
 		Allow: allow,
 		Addr:  fmt.Sprintf("127.0.0.1:%d", port),
 		Log:   log.New(os.Stderr, "", log.LstdFlags),
+		CA:    ca,
+		Rules: rules,
+	}
+	for _, rule := range rules {
+		fmt.Printf("psbx: injecting %s on %s (sentinel %s)\n", rule.Secret, rule.Host, rule.Sentinel)
 	}
 	fmt.Printf("psbx proxy log: %s\n", filepath.Join(paths.StateDir(), "proxy.log"))
 	return px.ListenAndServe()
+}
+
+func cmdCA() error {
+	caDir := filepath.Join(paths.ConfigDir(), "ca")
+	ca, err := proxy.LoadOrCreateCA(caDir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("ca         %s/ca.pem\n", caDir)
+	fmt.Printf("key        %s/ca-key.pem (0600)\n", caDir)
+	fmt.Printf("sandbox    mounted at /psbx/ca.pem, NODE_EXTRA_CA_CERTS set\n")
+	fmt.Printf("valid      %d bytes of PEM\n", len(ca.PEM))
+	return nil
 }
 
 func cmdConfig() error {

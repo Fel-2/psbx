@@ -1,0 +1,4 @@
+name = "debug"
+description = "Tracing and inspection tools for when the agent misbehaves (+~25 MiB)"
+
+packages = ["strace", "lsof", "file", "procps", "netcat-openbsd", "bind-tools"]

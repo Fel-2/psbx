@@ -16,6 +16,7 @@ import (
 	"psbx/internal/images"
 	"psbx/internal/paths"
 	"psbx/internal/podman"
+	"psbx/internal/proxy"
 	"psbx/internal/spec"
 )
 
@@ -137,8 +138,18 @@ func prepareImage(p *podman.Podman, s *spec.Spec, force, quiet bool) (string, er
 }
 
 func attachSecrets(p *podman.Podman, s *spec.Spec) {
+	injected := map[string]bool{}
+	for _, rule := range s.Cfg.Network.Inject {
+		if rule.Secret != "" {
+			injected[rule.Secret] = true
+		}
+	}
 	for _, v := range s.Agent.Env {
 		if _, ok := s.Env[v]; ok {
+			continue
+		}
+		if injected[v] {
+			s.Env[v] = proxy.Sentinel(v)
 			continue
 		}
 		val := os.Getenv(v)
@@ -184,6 +195,11 @@ func Create(p *podman.Podman, s *spec.Spec, force, quiet bool) error {
 		}
 	}
 	attachSecrets(p, s)
+	if len(s.Cfg.Network.Inject) > 0 {
+		if _, err := proxy.LoadOrCreateCA(filepath.Join(paths.ConfigDir(), "ca")); err != nil {
+			return err
+		}
+	}
 	if err := spec.EnsureSSH(s); err != nil {
 		return err
 	}

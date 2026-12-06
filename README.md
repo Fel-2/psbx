@@ -27,6 +27,43 @@ Verified here: guest `Linux 6.12.115` vs host `7.3.6-artix1-1`, guest RAM and
 vCPUs exactly as requested. A kernel exploit in the sandbox has to break KVM,
 not your host.
 
+## Guest OS: Wolfi
+
+The sandbox guest is **Wolfi** (Chainguard): glibc 2.44, an 18.7 MB base, rebuilt
+continuously, packaged for containers.
+
+Why not the obvious choices:
+
+- **Alpine** is 6 MB but musl. `codex` and `opencode` ship glibc-linked native
+  binaries, so musl breaks the agents you would actually pick.
+- **Debian** is glibc but feature-frozen at glibc 2.36 (bookworm), and stable
+  images drag in perl via `git` and a build toolchain nobody needs at runtime.
+- **Arch** is current but its base is ~150 MB before you add anything, and it
+  is a full distro where we want an assembled set.
+- **Artix** has no maintained official OCI image; **Void**'s is stale. Both
+  would mean owning the base build outright.
+
+Wolfi means we own the *assembly* (which packages go in), not the maintenance:
+glibc, openssl and node are patched upstream.
+
+Measured on this machine:
+
+| image | before | after |
+|---|---|---|
+| base | 739 MB | **234 MB** |
+| `shell` | 739 MB | 234 MB |
+| `claude` | 2.0 GB | 1.09 GB |
+| `opencode` | 842 MB (broken) | 1.1 GB (642 MB rootfs) |
+
+The base is dominated by Node (~110 MB binary + npm), not the distro, so this is
+close to the floor for a Node agent. Anything heavier belongs in a kit:
+
+```sh
+psbx run opencode -k build     # +compilers and python
+psbx run opencode -k docker    # +nested podman
+psbx run opencode -k debug     # +strace, lsof, file, dig
+```
+
 ## Host dependencies
 
 Everything below is a system package; the Go binary adds none.
@@ -151,8 +188,9 @@ psbx kit new mykit        # scaffold .psbx/kits/mykit.toml
 psbx kit show node        # resolved TOML, after mixins
 ```
 
-TOML only — no YAML dependency. Kits are searched in `./.psbx/kits`, then
-`~/.config/psbx/kits`, then the four shipped kits embedded in the binary.
+TOML only — no YAML dependency. Kit `packages` are installed with `apk` because
+the guest is Wolfi. Kits are searched in `./.psbx/kits`, then
+`~/.config/psbx/kits`, then the shipped kits embedded in the binary.
 Later kits win; lists merge.
 
 ## Network policy
@@ -205,6 +243,13 @@ Artix-specific, each cost real debugging time:
   run as your uid, which is what makes workspace files come out owned by you,
   but anything needing root must ask for `--user 0` explicitly.
 - **`podman exec` does not work with krun** — hence ssh.
+- **Wolfi's npm skips lifecycle scripts**, and its BusyBox `setpriv` is a stub.
+  Agents whose binary is fetched by a postinstall (`claude`, `opencode`) declare
+  a `PostInstall` in `internal/agents/agents.go`; privilege dropping uses
+  BusyBox `su -c 'exec "$0" "$@"'` instead of `setpriv`.
+- **Seeding copies credentials and config only.** Runtime state (logs, caches,
+  `opencode.db`, snapshot packs) is filtered out — inheriting it meant a 2.4 GB
+  copy per sandbox and root-owned state directories.
 - **RAM is the real constraint on this laptop.** A default sandbox wants 2 GiB
   against ~4 GiB available with the desktop up. Use `--ram` or the `readonly`
   kit for exploratory runs.
