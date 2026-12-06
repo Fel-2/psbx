@@ -297,7 +297,13 @@ internal/assets/files/   embedded Containerfile, entrypoint, kits
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GPL-3.0-or-later — see [LICENSE](LICENSE).
+
+psbx is free software: you can redistribute and modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either
+version 3 or (at your option) any later version. It is distributed in the hope
+that it will be useful, but **without any warranty**; see the licence for
+details.
 
 Mirrored at `ssh://git@10.66.66.1:2223/fel/psbx.git` and
 `git@github.com:Fel-2/psbx.git`.
