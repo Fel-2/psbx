@@ -22,7 +22,7 @@ ENV LANG=C.UTF-8 \
     npm_config_audit=false
 
 RUN apk add --no-cache \
-      nodejs-22 npm git openssh-server socat bash ca-certificates shadow procps
+      nodejs-22 npm git openssh-server socat bash ca-certificates shadow procps curl util-linux-bins util-linux-su
 
 RUN useradd -m -u 1000 -s /bin/bash -d /home/agent agent \
  && echo 'agent:psbx-password-auth-disabled' | chpasswd \

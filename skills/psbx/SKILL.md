@@ -64,6 +64,18 @@ A kit sets `image`, `packages`, `agent`, `command`, `env`, `mounts`,
 `resources.cpus`, `resources.ram_mib`, `network.allow` and `mcp.enable`.
 `mixin = ["base"]` layers another kit underneath.
 
+## Network policy and secrets
+
+```sh
+psbx proxy --transparent --allow api.anthropic.com   # host-side, one per port
+psbx run claude --proxy --enforce --allow api.anthropic.com
+```
+
+`--proxy` sets HTTP(S)_PROXY (cooperative). `--enforce` adds an nftables DNAT in
+the container netns so TCP 80/443 cannot bypass the proxy. Injection rules in
+`~/.config/psbx/config.toml` swap a sentinel for the real secret host-side; the
+sandbox never holds the credential.
+
 ## Host gotchas on this machine
 
 - `psbx doctor` FAIL on **libkrunfw** means only `.so.6` is installed while

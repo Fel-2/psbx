@@ -200,13 +200,25 @@ func Create(p *podman.Podman, s *spec.Spec, force, quiet bool) error {
 			return err
 		}
 	}
+	if err := spec.PrepareEgress(s); err != nil {
+		return err
+	}
 	if err := spec.EnsureSSH(s); err != nil {
 		return err
 	}
 	if err := WriteMeta(s.Meta()); err != nil {
 		return err
 	}
-	return p.Create(spec.CreateArgs(s))
+	return p.CreateWithGlobal(spec.GlobalArgs(s), spec.CreateArgs(s))
+}
+
+// globalArgs returns podman-level flags a sandbox needs at start time. OCI
+// hooks are read on start, not create, so the hooks dir has to be repeated.
+func globalArgs(name string) []string {
+	if dir := ReadMeta(name).HooksDir; dir != "" {
+		return []string{"--hooks-dir", dir}
+	}
+	return nil
 }
 
 func Run(p *podman.Podman, s *spec.Spec, quiet bool) error {
@@ -215,12 +227,12 @@ func Run(p *podman.Podman, s *spec.Spec, quiet bool) error {
 		if err := Create(p, s, false, quiet); err != nil {
 			return err
 		}
-		return p.StartAttached(s.Container())
+		return p.StartAttachedGlobal(spec.GlobalArgs(s), s.Container())
 	}
 	if row.Status == "running" {
 		return p.Attach(row.Container)
 	}
-	return p.StartAttached(row.Container)
+	return p.StartAttachedGlobal(globalArgs(row.Name), row.Container)
 }
 
 func sshTarget(p *podman.Podman, name string) (Row, int, string, error) {
@@ -285,7 +297,7 @@ func Start(p *podman.Podman, name string) error {
 	if row.Status == "running" {
 		return nil
 	}
-	return p.Start(row.Container)
+	return p.StartGlobal(globalArgs(row.Name), row.Container)
 }
 
 func Remove(p *podman.Podman, name string) error {

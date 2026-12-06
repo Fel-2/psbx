@@ -118,9 +118,27 @@ func (p *Podman) Create(args []string) error {
 	return err
 }
 
+// CreateWithGlobal passes podman-level flags (such as --hooks-dir) that must
+// come before the subcommand.
+func (p *Podman) CreateWithGlobal(global, args []string) error {
+	full := append([]string{}, global...)
+	full = append(full, "create")
+	full = append(full, args...)
+	_, err := p.output(full...)
+	return err
+}
+
 func (p *Podman) StartAttached(name string) error { return p.Stream("start", "-ai", name) }
-func (p *Podman) Attach(name string) error        { return p.Stream("attach", name) }
-func (p *Podman) Start(name string) error         { return p.Stream("start", name) }
+
+func (p *Podman) StartAttachedGlobal(global []string, name string) error {
+	return p.Stream(append(append(append([]string{}, global...), "start", "-ai"), name)...)
+}
+
+func (p *Podman) StartGlobal(global []string, name string) error {
+	return p.Stream(append(append(append([]string{}, global...), "start"), name)...)
+}
+func (p *Podman) Attach(name string) error { return p.Stream("attach", name) }
+func (p *Podman) Start(name string) error  { return p.Stream("start", name) }
 
 func (p *Podman) Stop(name string) error {
 	_, err := p.output("stop", "-t", "10", name)

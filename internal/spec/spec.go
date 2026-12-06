@@ -19,6 +19,7 @@ import (
 	"psbx/internal/config"
 	"psbx/internal/kits"
 	"psbx/internal/paths"
+	"psbx/internal/proxy"
 )
 
 const GuestHome = "/home/agent"
@@ -42,6 +43,7 @@ type Meta struct {
 	CPUs           int      `json:"cpus"`
 	RAMMiB         int      `json:"ram_mib"`
 	Kits           []string `json:"kits"`
+	HooksDir       string   `json:"hooks_dir,omitempty"`
 	SSHPort        int      `json:"ssh_port"`
 	SSHKey         string   `json:"ssh_key"`
 }
@@ -62,6 +64,8 @@ type Spec struct {
 	Kits           []kits.Kit
 	Hostname       string
 	Proxy          string
+	Enforce        bool
+	HooksDir       string
 	SSHPort        int
 	SSHKey         string
 	SSHPub         string
@@ -111,6 +115,7 @@ func (s *Spec) Meta() Meta {
 		CPUs:           s.CPUs,
 		RAMMiB:         s.RAMMiB,
 		Kits:           kitNames,
+		HooksDir:       s.HooksDir,
 		SSHPort:        s.SSHPort,
 		SSHKey:         s.SSHKey,
 	}
@@ -340,8 +345,14 @@ func CreateArgs(s *Spec) []string {
 	}
 	if s.Proxy != "" {
 		args = append(args, "-e", "PSBX_PROXY="+s.Proxy)
+		if net := s.Cfg.Runtime.Network; net != "" {
+			args = append(args, "--network", net)
+		}
+		if s.HooksDir != "" {
+			args = append(args, "--cap-add", "NET_ADMIN")
+		}
 	}
-	if len(s.Cfg.Network.Inject) > 0 {
+	if len(s.Cfg.Network.Inject) > 0 || (s.Proxy != "" && s.Enforce) {
 		caPath := filepath.Join(paths.ConfigDir(), "ca", "ca.pem")
 		if _, err := os.Stat(caPath); err == nil {
 			args = append(args, "-v", caPath+":/psbx/ca.pem:ro")
@@ -355,6 +366,30 @@ func CreateArgs(s *Spec) []string {
 }
 
 func nowUnix() int64 { return time.Now().Unix() }
+
+// PrepareEgress generates the OCI hook that redirects guest egress to the
+// proxy. It must run before the sandbox metadata is written, because podman
+// only reads hooks on start.
+func PrepareEgress(s *Spec) error {
+	if s.Proxy == "" || !s.Enforce {
+		return nil
+	}
+	addr := strings.TrimPrefix(strings.TrimPrefix(s.Proxy, "http://"), "https://")
+	dir, err := proxy.EnsureEgressHook(addr)
+	if err != nil {
+		return err
+	}
+	s.HooksDir = dir
+	return nil
+}
+
+// GlobalArgs are podman flags that must precede the subcommand.
+func GlobalArgs(s *Spec) []string {
+	if s.HooksDir == "" {
+		return nil
+	}
+	return []string{"--hooks-dir", s.HooksDir}
+}
 
 func runtimeName(cfg config.Config) string {
 	if cfg.Runtime.Name == "" {

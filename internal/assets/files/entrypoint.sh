@@ -49,7 +49,7 @@ fi
 
 if [ "$(id -u)" = "0" ] && [ "${PSBX_NO_DROP:-0}" != "1" ]; then
   export HOME=/home/agent
-  exec su -s /bin/sh agent -c 'exec "$0" "$@"' "$@"
+  exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all -- "$@"
 fi
 
 exec "$@"

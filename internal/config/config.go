@@ -23,6 +23,7 @@ type Runtime struct {
 	DNSUseTCP bool   `toml:"dns_use_tcp"`
 	UserNS    string `toml:"userns"`
 	Cgroups   string `toml:"cgroups"`
+	Network   string `toml:"network"`
 }
 
 type Sandbox struct {
@@ -66,6 +67,7 @@ func defaults() Config {
 			DNSUseTCP: true,
 			UserNS:    "keep-id",
 			Cgroups:   "disabled",
+			Network:   "pasta:--map-host-loopback=169.254.169.254",
 		},
 		Sandbox: Sandbox{HostnameSuffix: "sbx", GuestHome: "/home/agent"},
 		Mounts:  map[string]string{},

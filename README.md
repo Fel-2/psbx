@@ -193,19 +193,60 @@ the guest is Wolfi. Kits are searched in `./.psbx/kits`, then
 `~/.config/psbx/kits`, then the shipped kits embedded in the binary.
 Later kits win; lists merge.
 
-## Network policy
+## Network policy and credentials
 
-MicroVMs get TSI networking, which hands the guest your host's routing table —
-fast, but there is no network namespace to filter. `psbx proxy` runs an
-allowlist forward proxy and `--proxy` points the sandbox at it:
+Two modes, both run the proxy on the host so secrets never enter the VM.
+
+**Explicit.** `--proxy` sets `HTTP(S)_PROXY` in the sandbox and points it at the
+host proxy. Cooperative clients are filtered; anything that ignores the env var
+still gets out.
 
 ```sh
-psbx run claude --proxy --allow api.anthropic.com --allow github.com
-psbx proxy --allow api.anthropic.com     # or run it yourself, foreground
+psbx proxy --allow api.anthropic.com --allow github.com
+psbx run claude --proxy --allow api.anthropic.com
 ```
 
-Threat model: advisory. A process that ignores `HTTP_PROXY` gets out. Enforcing
-it needs transparent redirection (TPROXY/nftables) or passt networking.
+**Transparent.** `--enforce` additionally installs an nftables rule in the
+container's network namespace (OCI `createContainer` hook) that DNATs every
+outbound TCP 80/443 to the proxy. The client needs no proxy settings and cannot
+opt out.
+
+```sh
+psbx proxy --transparent --allow api.anthropic.com
+psbx run claude --proxy --enforce --allow api.anthropic.com
+```
+
+This works because the sandbox runs with
+`--network=pasta:--map-host-loopback=169.254.169.254`, which makes the host's
+loopback reachable from inside the guest at that address. The hook needs
+`nft` on the host and `CAP_NET_ADMIN` in the container; if the hook fails, the
+container refuses to start rather than running unfiltered.
+
+### Credential injection
+
+Hosts with an `[[network.inject]]` rule are TLS-intercepted with a local CA
+(`psbx ca` shows it). The sandbox only ever sees a sentinel; the real secret is
+substituted on the host after the request leaves the VM.
+
+```toml
+[[network.inject]]
+host   = "api.anthropic.com"
+header = "x-api-key"
+secret = "ANTHROPIC_API_KEY"   # psbx secret set ANTHROPIC_API_KEY
+```
+
+The CA is mounted at `/psbx/ca.pem` and trusted via the system store and
+`NODE_EXTRA_CA_CERTS`. Verified end to end: a request carrying
+`psbx-sentinel-ANTHROPIC_API_KEY` arrives upstream with the real key, and a
+non-allowlisted host is refused.
+
+### Honest limits
+
+- Only TCP 80/443 are redirected. DNS (UDP 53) is not, so DNS tunnelling is
+  still possible; so is any non-HTTP protocol.
+- The transparent mode requires `nft` on the host.
+- `psbx exec` sessions do not inherit the container environment (sshd does not
+  forward it), so the sentinel is visible to the agent process, not to exec.
 
 ## MCP
 
@@ -257,8 +298,6 @@ Artix-specific, each cost real debugging time:
 ## What is missing versus Docker Sandboxes
 
 - Cloud sandboxes and `sbx move` — local only.
-- Credential injection through a host proxy (needs TLS interception).
-- Enforcing network policy rather than advisory proxying.
 - `sbx tui`, scheduled runs, template registry.
 - Nested Docker parity: podman is installed in the guest with `vfs` storage, so
   image builds work but are slow and disk-hungry.

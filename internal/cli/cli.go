@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -37,7 +38,7 @@ var aliases = map[string]string{
 
 var boolFlags = map[string]bool{
 	"quiet": true, "json": true, "force": true, "dry-run": true,
-	"no-workspace": true, "proxy": true, "stdin": true, "help": true,
+	"no-workspace": true, "proxy": true, "enforce": true, "transparent": true, "stdin": true, "help": true,
 	"version": true,
 }
 
@@ -357,12 +358,13 @@ func cmdRun(a *Args, rest []string) error {
 	}
 	warnMemory(s)
 	if a.Bool("proxy") {
-		url, err := startProxy(p, cfg, a.List("allow"))
+		url, err := startProxy(p, cfg, a.List("allow"), a.Bool("enforce"))
 		if err != nil {
 			return err
 		}
 		s.Proxy = url
 	}
+	s.Enforce = a.Bool("enforce")
 	if _, found := sandbox.Find(p, s.Name); !found {
 		if err := sandbox.Create(p, s, false, a.Bool("quiet")); err != nil {
 			return err
@@ -377,11 +379,19 @@ func cmdCreate(a *Args, rest []string) error {
 	if err != nil {
 		return err
 	}
-	s, _, err := buildSpec(a, rest)
+	s, cfg, err := buildSpec(a, rest)
 	if err != nil {
 		return err
 	}
 	warnMemory(s)
+	if a.Bool("proxy") {
+		url, err := startProxy(p, cfg, a.List("allow"), a.Bool("enforce"))
+		if err != nil {
+			return err
+		}
+		s.Proxy = url
+	}
+	s.Enforce = a.Bool("enforce")
 	if err := sandbox.Create(p, s, a.Bool("force"), a.Bool("quiet")); err != nil {
 		return err
 	}
@@ -1021,6 +1031,12 @@ func cmdMcp(a *Args, rest []string) error {
 	return fmt.Errorf("psbx mcp ls|init|enable|disable|serve|snippet")
 }
 
+// HostProxyAddr is the address a sandbox uses to reach the host-side proxy.
+// pasta maps the host loopback to this address inside the guest.
+func HostProxyAddr(port int) string {
+	return fmt.Sprintf("169.254.169.254:%d", port)
+}
+
 func resolveRules(p *podman.Podman, cfg config.Config) []proxy.InjectRule {
 	var rules []proxy.InjectRule
 	for _, inj := range cfg.Network.Inject {
@@ -1045,7 +1061,7 @@ func resolveRules(p *podman.Podman, cfg config.Config) []proxy.InjectRule {
 	return rules
 }
 
-func startProxy(p *podman.Podman, cfg config.Config, extra []string) (string, error) {
+func startProxy(p *podman.Podman, cfg config.Config, extra []string, transparent bool) (string, error) {
 	allow := append([]string{}, cfg.Network.Allow...)
 	allow = append(allow, extra...)
 	port := cfg.Network.ProxyPort
@@ -1055,6 +1071,11 @@ func startProxy(p *podman.Podman, cfg config.Config, extra []string) (string, er
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		if conn, dialErr := net.DialTimeout("tcp", addr, time.Second); dialErr == nil {
+			conn.Close()
+			fmt.Fprintf(os.Stderr, "psbx: reusing the proxy already listening on %s\n", addr)
+			return "http://" + HostProxyAddr(port), nil
+		}
 		return "", fmt.Errorf("cannot bind proxy on %s: %w", addr, err)
 	}
 	logger := log.New(os.Stderr, "psbx proxy: ", 0)
@@ -1066,8 +1087,14 @@ func startProxy(p *podman.Podman, cfg config.Config, extra []string) (string, er
 		return "", err
 	}
 	px := &proxy.Proxy{Allow: allow, Addr: addr, Log: logger, CA: ca, Rules: resolveRules(p, cfg)}
-	go func() { _ = px.Serve(ln) }()
-	return "http://" + addr, nil
+	go func() {
+		if transparent {
+			_ = px.ServeTransparent(ln)
+			return
+		}
+		_ = px.Serve(ln)
+	}()
+	return "http://" + HostProxyAddr(port), nil
 }
 
 func cmdProxy(a *Args) error {
@@ -1106,7 +1133,10 @@ func cmdProxy(a *Args) error {
 	for _, rule := range rules {
 		fmt.Printf("psbx: injecting %s on %s (sentinel %s)\n", rule.Secret, rule.Host, rule.Sentinel)
 	}
-	fmt.Printf("psbx proxy log: %s\n", filepath.Join(paths.StateDir(), "proxy.log"))
+	if a.Bool("transparent") {
+		fmt.Printf("psbx: transparent mode — DNATed egress is intercepted by SNI\n")
+		return px.ListenTransparent()
+	}
 	return px.ListenAndServe()
 }
 

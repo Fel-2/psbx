@@ -31,11 +31,11 @@ type InjectRule struct {
 func Sentinel(secret string) string { return "psbx-sentinel-" + secret }
 
 type Proxy struct {
-	Allow  []string
-	Addr   string
-	Log    *log.Logger
-	CA     *CA
-	Rules  []InjectRule
+	Allow []string
+	Addr  string
+	Log   *log.Logger
+	CA    *CA
+	Rules []InjectRule
 }
 
 func HostAllowed(host string, allow []string) bool {
