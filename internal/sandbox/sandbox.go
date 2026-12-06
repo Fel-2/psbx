@@ -1,0 +1,408 @@
+// Package sandbox owns the lifecycle: create, run, exec, stop, rm, prune, and
+// the ssh transport used instead of podman exec (krun has no exec).
+package sandbox
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"psbx/internal/agents"
+	"psbx/internal/images"
+	"psbx/internal/paths"
+	"psbx/internal/podman"
+	"psbx/internal/spec"
+)
+
+const (
+	sshUser = "agent"
+	sshHost = "127.0.0.1"
+)
+
+var sshOpts = []string{
+	"-o", "StrictHostKeyChecking=no",
+	"-o", "UserKnownHostsFile=/dev/null",
+	"-o", "LogLevel=ERROR",
+	"-o", "IdentitiesOnly=yes",
+	"-o", "ConnectTimeout=15",
+}
+
+type Row struct {
+	Name      string `json:"name"`
+	Container string `json:"container"`
+	Agent     string `json:"agent"`
+	Status    string `json:"status"`
+	Workspace string `json:"workspace"`
+	CPUs      string `json:"cpus"`
+	RAM       string `json:"ram"`
+	Kits      string `json:"kits"`
+	Created   string `json:"created"`
+}
+
+func MetaPath(name string) string {
+	return filepath.Join(paths.SandboxDir(name), "meta.json")
+}
+
+func WriteMeta(m spec.Meta) error {
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(MetaPath(m.Name), data, 0o644)
+}
+
+func ReadMeta(name string) spec.Meta {
+	var m spec.Meta
+	data, err := os.ReadFile(MetaPath(name))
+	if err != nil {
+		return m
+	}
+	_ = json.Unmarshal(data, &m)
+	return m
+}
+
+func List(p *podman.Podman) ([]Row, error) {
+	list, err := p.Containers(true)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]Row, 0, len(list))
+	for _, c := range list {
+		name := ""
+		if len(c.Names) > 0 {
+			name = c.Names[0]
+		}
+		labelName := c.Labels["psbx.sandbox"]
+		if labelName == "" {
+			labelName = strings.TrimPrefix(name, "psbx-")
+		}
+		rows = append(rows, Row{
+			Name:      labelName,
+			Container: name,
+			Agent:     orDefault(c.Labels["psbx.agent"], "?"),
+			Status:    strings.ToLower(c.State),
+			Workspace: c.Labels["psbx.workspace"],
+			CPUs:      c.Labels["psbx.cpus"],
+			RAM:       c.Labels["psbx.ram"],
+			Kits:      c.Labels["psbx.kits"],
+			Created:   c.Labels["psbx.created"],
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+	return rows, nil
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+func Find(p *podman.Podman, name string) (Row, bool) {
+	wanted := strings.TrimPrefix(name, "psbx-")
+	rows, err := List(p)
+	if err != nil {
+		return Row{}, false
+	}
+	for _, r := range rows {
+		if r.Name == wanted || r.Container == name {
+			return r, true
+		}
+	}
+	return Row{}, false
+}
+
+func prepareImage(p *podman.Podman, s *spec.Spec, force, quiet bool) (string, error) {
+	if len(s.Kits) > 0 {
+		last := s.Kits[len(s.Kits)-1]
+		if len(last.Packages) > 0 || last.Image != "" {
+			return images.EnsureKitImage(p, s.Agent, last, force, quiet)
+		}
+	}
+	if s.Image != "" {
+		if !p.ImageExists(s.Image) {
+			if err := p.Pull(s.Image); err != nil {
+				return "", err
+			}
+		}
+		return s.Image, nil
+	}
+	return images.EnsureAgent(p, s.Agent, force, quiet)
+}
+
+func attachSecrets(p *podman.Podman, s *spec.Spec) {
+	for _, v := range s.Agent.Env {
+		if _, ok := s.Env[v]; ok {
+			continue
+		}
+		val := os.Getenv(v)
+		if val == "" {
+			continue
+		}
+		if err := p.SecretCreate(v, val); err != nil {
+			continue
+		}
+		found := false
+		for _, existing := range s.Secrets {
+			if existing == v {
+				found = true
+			}
+		}
+		if !found {
+			s.Secrets = append(s.Secrets, v)
+		}
+	}
+}
+
+func Create(p *podman.Podman, s *spec.Spec, force, quiet bool) error {
+	if p.Exists(s.Container()) {
+		if !force {
+			return fmt.Errorf("sandbox %q already exists (use psbx rm %s)", s.Name, s.Name)
+		}
+		_ = p.Remove(s.Container())
+	}
+	image, err := prepareImage(p, s, false, quiet)
+	if err != nil {
+		return err
+	}
+	s.Image = image
+	seeded, err := spec.SeedAgentConfig(s, force)
+	if err != nil {
+		return err
+	}
+	if !quiet {
+		for _, r := range seeded {
+			if r.How == "copied" {
+				fmt.Printf("psbx: seeded %s from host\n", r.Path)
+			}
+		}
+	}
+	attachSecrets(p, s)
+	if err := spec.EnsureSSH(s); err != nil {
+		return err
+	}
+	if err := WriteMeta(s.Meta()); err != nil {
+		return err
+	}
+	return p.Create(spec.CreateArgs(s))
+}
+
+func Run(p *podman.Podman, s *spec.Spec, quiet bool) error {
+	row, found := Find(p, s.Name)
+	if !found {
+		if err := Create(p, s, false, quiet); err != nil {
+			return err
+		}
+		return p.StartAttached(s.Container())
+	}
+	if row.Status == "running" {
+		return p.Attach(row.Container)
+	}
+	return p.StartAttached(row.Container)
+}
+
+func sshTarget(p *podman.Podman, name string) (Row, int, string, error) {
+	row, found := Find(p, name)
+	if !found {
+		return Row{}, 0, "", fmt.Errorf("no such sandbox: %s", name)
+	}
+	meta := ReadMeta(row.Name)
+	if meta.SSHPort == 0 || meta.SSHKey == "" {
+		return row, 0, "", fmt.Errorf("sandbox %q has no ssh endpoint — recreate it (psbx rm %s)", row.Name, row.Name)
+	}
+	return row, meta.SSHPort, meta.SSHKey, nil
+}
+
+// Exec runs a command inside the guest over ssh.
+func Exec(p *podman.Podman, name string, command []string, forceTTY *bool) error {
+	row, port, key, err := sshTarget(p, name)
+	if err != nil {
+		return err
+	}
+	if row.Status != "running" {
+		return fmt.Errorf("sandbox %q is %s, start it with: psbx start %s", row.Name, row.Status, row.Name)
+	}
+	args := []string{"-p", strconv.Itoa(port), "-i", key}
+	args = append(args, sshOpts...)
+	tty := false
+	if forceTTY != nil {
+		tty = *forceTTY
+	} else if st, err := os.Stdin.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+		tty = true
+	}
+	if tty {
+		args = append(args, "-t")
+	} else {
+		args = append(args, "-o", "BatchMode=yes")
+	}
+	args = append(args, sshUser+"@"+sshHost)
+	remote := quoteAll(command)
+	if ws := ReadMeta(row.Name).GuestWorkspace; ws != "" {
+		remote = "cd " + shellQuote(ws) + " 2>/dev/null; " + remote
+	}
+	args = append(args, remote)
+	if err := stream("ssh", args...); err != nil {
+		return fmt.Errorf("ssh into %s: %w", row.Name, err)
+	}
+	return nil
+}
+
+func Stop(p *podman.Podman, name string) error {
+	row, found := Find(p, name)
+	if !found {
+		return fmt.Errorf("no such sandbox: %s", name)
+	}
+	return p.Stop(row.Container)
+}
+
+func Start(p *podman.Podman, name string) error {
+	row, found := Find(p, name)
+	if !found {
+		return fmt.Errorf("no such sandbox: %s", name)
+	}
+	if row.Status == "running" {
+		return nil
+	}
+	return p.Start(row.Container)
+}
+
+func Remove(p *podman.Podman, name string) error {
+	row, found := Find(p, name)
+	if !found {
+		return fmt.Errorf("no such sandbox: %s", name)
+	}
+	if err := p.Remove(row.Container); err != nil {
+		return err
+	}
+	return os.RemoveAll(paths.SandboxDir(row.Name))
+}
+
+func Prune(p *podman.Podman) ([]string, error) {
+	rows, err := List(p)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	for _, row := range rows {
+		switch row.Status {
+		case "running", "paused", "created", "initializing":
+			continue
+		}
+		_ = p.Remove(row.Container)
+		_ = os.RemoveAll(paths.SandboxDir(row.Name))
+		removed = append(removed, row.Name)
+	}
+	return removed, nil
+}
+
+func splitRemote(s string) (string, string, bool) {
+	idx := strings.Index(s, ":")
+	if idx <= 0 {
+		return "", "", false
+	}
+	name := s[:idx]
+	path := s[idx+1:]
+	if strings.Contains(name, "/") || strings.HasPrefix(name, ".") {
+		return "", "", false
+	}
+	return name, path, true
+}
+
+func Copy(p *podman.Podman, src, dst string) error {
+	srcName, _, srcRemote := splitRemote(src)
+	dstName, _, dstRemote := splitRemote(dst)
+	if srcRemote && dstRemote {
+		return fmt.Errorf("cannot copy between two sandboxes; stage through the host")
+	}
+	if !srcRemote && !dstRemote {
+		return fmt.Errorf("one side must be NAME:/path")
+	}
+	target := srcName
+	if dstRemote {
+		target = dstName
+	}
+	row, port, key, err := sshTarget(p, target)
+	if err != nil {
+		return err
+	}
+	if row.Status != "running" {
+		return fmt.Errorf("sandbox %q is %s, start it with: psbx start %s", row.Name, row.Status, row.Name)
+	}
+	args := []string{"-P", strconv.Itoa(port), "-i", key}
+	args = append(args, sshOpts...)
+	args = append(args, "-r")
+	rewrite := func(orig, name string, remote bool) string {
+		if !remote {
+			return orig
+		}
+		_, path, _ := splitRemote(orig)
+		return sshUser + "@" + sshHost + ":" + path
+	}
+	args = append(args, rewrite(src, srcName, srcRemote), rewrite(dst, dstName, dstRemote))
+	if err := stream("scp", args...); err != nil {
+		return fmt.Errorf("scp: %w", err)
+	}
+	return nil
+}
+
+func DiskUsage(p *podman.Podman) ([]Row, map[string]int64, int64, error) {
+	rows, err := List(p)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	sizes := map[string]int64{}
+	var total int64
+	for _, row := range rows {
+		info, err := p.Inspect(row.Container, true)
+		if err != nil {
+			continue
+		}
+		sizes[row.Name] = info.SizeRw
+		total += info.SizeRw
+	}
+	return rows, sizes, total, nil
+}
+
+func Logs(p *podman.Podman, name string, tail int) (string, error) {
+	row, found := Find(p, name)
+	if !found {
+		return "", fmt.Errorf("no such sandbox: %s", name)
+	}
+	return p.Logs(row.Container, tail), nil
+}
+
+func AgentOf(name string) (agents.Agent, bool) {
+	return agents.Get(name)
+}
+
+func quoteAll(items []string) string {
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		parts = append(parts, shellQuote(item))
+	}
+	return strings.Join(parts, " ")
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(s, " \t\n'\"$`\\&|;<>()*?[]#~!") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func stream(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}

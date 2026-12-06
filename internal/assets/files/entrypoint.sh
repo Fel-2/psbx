@@ -24,7 +24,7 @@ if [ -n "${PSBX_PROXY:-}" ]; then
 fi
 
 if [ "${PSBX_SSH:-0}" = "1" ]; then
-  sudo -n mkdir -p /run/sshd 2>/dev/null || mkdir -p /run/sshd || true
+  mkdir -p /run/sshd 2>/dev/null || true
   /usr/sbin/ssh-keygen -A >/dev/null 2>&1 || true
   /usr/sbin/sshd -p 22 \
       -o PasswordAuthentication=no \
@@ -35,7 +35,7 @@ if [ "${PSBX_SSH:-0}" = "1" ]; then
       -o UsePAM=no \
       -o AllowTcpForwarding=yes \
       -o X11Forwarding=no 2>/dev/null \
-    || echo "psbx: sshd failed to start; psbx exec/cp unavailable in this sandbox" >&2
+    || echo "psbx: sshd failed to start; exec/cp unavailable in this sandbox" >&2
 fi
 
 if [ "$#" -eq 0 ]; then

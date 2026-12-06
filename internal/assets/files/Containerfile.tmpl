@@ -1,0 +1,37 @@
+FROM {{BASE}}
+
+ARG DEBIAN_FRONTEND=noninteractive
+ENV LANG=C.UTF-8 \
+    SHELL=/bin/bash \
+    npm_config_update_notifier=false \
+    npm_config_fund=false \
+    npm_config_audit=false
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl wget git openssh-client openssh-server less nano \
+      ripgrep jq python3 python3-venv xz-utils unzip tar \
+      build-essential pkg-config \
+      sudo podman uidmap passt socat procps iproute2 nftables util-linux \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN groupmod -n agent node \
+ && usermod -l agent -d /home/agent -m node \
+ && echo 'agent:psbx-password-auth-disabled' | chpasswd \
+ && printf 'agent:100000:65536\n' > /etc/subuid \
+ && printf 'agent:100000:65536\n' > /etc/subgid \
+ && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
+ && chmod 0440 /etc/sudoers.d/agent \
+ && mkdir -p /home/agent/workspace /home/agent/.config/containers /home/agent/.ssh /run/sshd \
+ && chmod 0700 /home/agent/.ssh \
+ && printf '[storage]\ndriver = "vfs"\n' > /home/agent/.config/containers/storage.conf \
+ && chown -R 1000:1000 /home/agent
+
+COPY entrypoint.sh /usr/local/bin/psbx-entrypoint
+RUN chmod 0755 /usr/local/bin/psbx-entrypoint
+
+USER root
+WORKDIR /home/agent
+ENV HOME=/home/agent
+ENTRYPOINT ["/usr/local/bin/psbx-entrypoint"]
+CMD ["bash", "-l"]

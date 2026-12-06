@@ -1,0 +1,518 @@
+// Package spec turns a config, an agent and a set of kits into the exact
+// podman invocation for one sandbox.
+package spec
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"psbx/internal/agents"
+	"psbx/internal/config"
+	"psbx/internal/kits"
+	"psbx/internal/paths"
+)
+
+const GuestHome = "/home/agent"
+
+type Mount struct {
+	Host  string `json:"host"`
+	Guest string `json:"guest"`
+	Mode  string `json:"mode"`
+}
+
+type Meta struct {
+	Name           string   `json:"name"`
+	Agent          string   `json:"agent"`
+	Image          string   `json:"image"`
+	Workspace      string   `json:"workspace"`
+	GuestWorkspace string   `json:"guest_workspace"`
+	Command        []string `json:"command"`
+	Env            []string `json:"env"`
+	Mounts         []Mount  `json:"mounts"`
+	Secrets        []string `json:"secrets"`
+	CPUs           int      `json:"cpus"`
+	RAMMiB         int      `json:"ram_mib"`
+	Kits           []string `json:"kits"`
+	SSHPort        int      `json:"ssh_port"`
+	SSHKey         string   `json:"ssh_key"`
+}
+
+type Spec struct {
+	Name           string
+	Agent          agents.Agent
+	Image          string
+	Cfg            config.Config
+	Workspace      string
+	GuestWorkspace string
+	Command        []string
+	Env            map[string]string
+	Mounts         []Mount
+	Secrets        []string
+	CPUs           int
+	RAMMiB         int
+	Kits           []kits.Kit
+	Hostname       string
+	Proxy          string
+	SSHPort        int
+	SSHKey         string
+	SSHPub         string
+}
+
+func (s *Spec) Container() string { return "psbx-" + s.Name }
+
+func (s *Spec) CPUAnnotation() int {
+	c := s.CPUs
+	if c < 1 {
+		c = 1
+	}
+	if c > 16 {
+		c = 16
+	}
+	return c
+}
+
+func (s *Spec) RAMAnnotation() int {
+	r := s.RAMMiB
+	if r < 128 {
+		r = 128
+	}
+	return r
+}
+
+func (s *Spec) Meta() Meta {
+	env := make([]string, 0, len(s.Env))
+	for k := range s.Env {
+		env = append(env, k)
+	}
+	sort.Strings(env)
+	kitNames := make([]string, 0, len(s.Kits))
+	for _, k := range s.Kits {
+		kitNames = append(kitNames, k.Name)
+	}
+	return Meta{
+		Name:           s.Name,
+		Agent:          s.Agent.Name,
+		Image:          s.Image,
+		Workspace:      s.Workspace,
+		GuestWorkspace: s.GuestWorkspace,
+		Command:        s.Command,
+		Env:            env,
+		Mounts:         s.Mounts,
+		Secrets:        s.Secrets,
+		CPUs:           s.CPUs,
+		RAMMiB:         s.RAMMiB,
+		Kits:           kitNames,
+		SSHPort:        s.SSHPort,
+		SSHKey:         s.SSHKey,
+	}
+}
+
+type Overrides struct {
+	Name    string
+	Agent   string
+	CPUs    int
+	RAMMiB  int
+	Env     map[string]string
+	Command []string
+	Proxy   string
+}
+
+// ExpandMount parses "host -> /guest:ro" style kit mount values.
+func ExpandMount(host, guest string) Mount {
+	hostPath := host
+	if strings.HasPrefix(hostPath, "~") {
+		hostPath = filepath.Join(paths.Home(), strings.TrimPrefix(hostPath, "~"))
+	}
+	guestPath := guest
+	mode := "rw"
+	if idx := strings.LastIndex(guestPath, ":"); idx >= 0 {
+		tail := guestPath[idx+1:]
+		if tail == "ro" || tail == "rw" {
+			mode = tail
+			guestPath = guestPath[:idx]
+		}
+	}
+	if guestPath == "" {
+		guestPath = hostPath
+	}
+	return Mount{Host: hostPath, Guest: guestPath, Mode: mode}
+}
+
+func kitWorkspace(kitList []kits.Kit) string {
+	for _, k := range kitList {
+		if p := k.Workspace.Path; p != "" && p != "same" {
+			return p
+		}
+	}
+	return ""
+}
+
+// Build assembles a Spec. Precedence: defaults, then kits, then CLI overrides.
+func Build(name, agentName, workspace string, kitList []kits.Kit, cfg config.Config, o Overrides) (*Spec, error) {
+	agentName = strings.TrimSpace(agentName)
+	if agentName == "" {
+		agentName = cfg.Agent()
+	}
+	agent, ok := agents.Get(agentName)
+	if !ok {
+		return nil, fmt.Errorf("unknown agent %q (have: %s)", agentName, strings.Join(agents.Names(), ", "))
+	}
+	for _, k := range kitList {
+		if k.Agent == "" {
+			continue
+		}
+		alt, ok := agents.Get(k.Agent)
+		if !ok {
+			return nil, fmt.Errorf("kit %q names unknown agent %q", k.Name, k.Agent)
+		}
+		agent = alt
+	}
+	if o.Agent != "" {
+		alt, ok := agents.Get(o.Agent)
+		if !ok {
+			return nil, fmt.Errorf("unknown agent %q", o.Agent)
+		}
+		agent = alt
+	}
+
+	resolvedName := o.Name
+	if resolvedName == "" {
+		resolvedName = name
+	}
+	s := &Spec{
+		Name:      Sanitize(resolvedName),
+		Agent:     agent,
+		Cfg:       cfg,
+		Command:   append([]string{}, agent.Command...),
+		Env:       map[string]string{},
+		CPUs:      cfg.CPUS(),
+		RAMMiB:    cfg.Defaults.RAMMiB,
+		Kits:      kitList,
+		Hostname:  fmt.Sprintf("%s.%s", Sanitize(resolvedName), cfg.Sandbox.HostnameSuffix),
+		Workspace: "",
+	}
+	if s.RAMMiB <= 0 {
+		s.RAMMiB = 2048
+	}
+
+	guestWS := kitWorkspace(kitList)
+	for _, k := range kitList {
+		if len(k.Command) > 0 {
+			s.Command = append([]string{}, k.Command...)
+		}
+		for key, val := range k.EnvOr() {
+			s.Env[key] = val
+		}
+		if k.Resources.CPUs > 0 {
+			s.CPUs = k.Resources.CPUs
+		}
+		if k.Resources.RAMMiB > 0 {
+			s.RAMMiB = k.Resources.RAMMiB
+		}
+		if k.Image != "" {
+			s.Image = k.Image
+		}
+		for host, guest := range k.MountsOr() {
+			s.Mounts = append(s.Mounts, ExpandMount(host, guest))
+		}
+	}
+
+	if workspace != "" {
+		abs, err := filepath.Abs(workspace)
+		if err != nil {
+			return nil, err
+		}
+		abs = filepath.Clean(abs)
+		st, err := os.Stat(abs)
+		if err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("workspace is not a directory: %s", abs)
+		}
+		s.Workspace = abs
+		if guestWS == "" {
+			guestWS = abs
+		}
+	}
+	if guestWS == "" {
+		guestWS = GuestHome + "/workspace"
+	}
+	s.GuestWorkspace = guestWS
+	if s.Workspace != "" {
+		s.Mounts = append(s.Mounts, Mount{Host: s.Workspace, Guest: guestWS, Mode: "rw"})
+	}
+
+	if o.CPUs > 0 {
+		s.CPUs = o.CPUs
+	}
+	if o.RAMMiB > 0 {
+		s.RAMMiB = o.RAMMiB
+	}
+	for k, v := range o.Env {
+		s.Env[k] = v
+	}
+	if len(o.Command) > 0 {
+		s.Command = append([]string{}, o.Command...)
+	}
+
+	for host, guest := range cfg.Mounts {
+		s.Mounts = append(s.Mounts, ExpandMount(host, guest))
+	}
+	for _, name := range cfg.Env.Passthrough {
+		if v := os.Getenv(name); v != "" {
+			s.Env[name] = v
+		}
+	}
+	s.Proxy = o.Proxy
+	return s, nil
+}
+
+// CreateArgs renders the podman create argv for this sandbox.
+func CreateArgs(s *Spec) []string {
+	args := []string{
+		"--name", s.Container(),
+		"--label", "psbx.sandbox=" + s.Name,
+		"--label", "psbx.agent=" + s.Agent.Name,
+		"--label", "psbx.workspace=" + s.Workspace,
+		"--label", fmt.Sprintf("psbx.created=%d", nowUnix()),
+		"--label", "psbx.kits=" + strings.Join(kitNames(s.Kits), ","),
+		"--label", fmt.Sprintf("psbx.cpus=%d", s.CPUs),
+		"--label", fmt.Sprintf("psbx.ram=%d", s.RAMMiB),
+		"--label", "psbx.image=" + s.Image,
+		"--runtime", runtimeName(s.Cfg),
+		"--annotation", fmt.Sprintf("krun.cpus=%d", s.CPUAnnotation()),
+		"--annotation", fmt.Sprintf("krun.ram_mib=%d", s.RAMAnnotation()),
+		"--hostname", s.Hostname,
+		"--userns", s.Cfg.Runtime.UserNS,
+		"--user", "0",
+		"--workdir", s.GuestWorkspace,
+		"--interactive",
+		"--tty",
+	}
+	if s.Cfg.CgroupsDisabled() {
+		args = append(args, "--cgroups=disabled")
+	} else {
+		args = append(args,
+			"--memory", fmt.Sprintf("%dm", s.RAMAnnotation()),
+			"--cpus", fmt.Sprint(s.CPUAnnotation()))
+	}
+	if kvm := s.Cfg.Runtime.KVMDevice; kvm != "" {
+		if _, err := os.Stat(kvm); err == nil {
+			args = append(args, "-v", kvm+":"+kvm)
+		}
+	}
+	if s.Cfg.Runtime.DNSUseTCP {
+		args = append(args, "--dns-option", "use-vc")
+	}
+	args = append(args, "--shm-size", "512m")
+	if s.SSHPort > 0 && s.SSHPub != "" {
+		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:22", s.SSHPort))
+		args = append(args, "-v", s.SSHPub+":"+GuestHome+"/.ssh/authorized_keys:ro")
+		args = append(args, "-e", "PSBX_SSH=1")
+	}
+	for _, m := range s.Mounts {
+		args = append(args, "-v", fmt.Sprintf("%s:%s:%s", m.Host, m.Guest, m.Mode))
+	}
+	keys := make([]string, 0, len(s.Env))
+	for k := range s.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "-e", k+"="+s.Env[k])
+	}
+	for _, secret := range s.Secrets {
+		args = append(args, "--secret", secret)
+	}
+	if s.Proxy != "" {
+		args = append(args, "-e", "PSBX_PROXY="+s.Proxy)
+	}
+	args = append(args, s.Image)
+	args = append(args, s.Command...)
+	return args
+}
+
+func nowUnix() int64 { return time.Now().Unix() }
+
+func runtimeName(cfg config.Config) string {
+	if cfg.Runtime.Name == "" {
+		return "krun"
+	}
+	return cfg.Runtime.Name
+}
+
+func kitNames(kitList []kits.Kit) []string {
+	out := make([]string, 0, len(kitList))
+	for _, k := range kitList {
+		out = append(out, k.Name)
+	}
+	return out
+}
+
+// EnsureSSH creates the per-sandbox keypair and picks a host port for sshd.
+func EnsureSSH(s *Spec) error {
+	dir := filepath.Join(paths.SandboxDir(s.Name), "ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	priv := filepath.Join(dir, "id_ed25519")
+	pub := priv + ".pub"
+	if _, err := os.Stat(priv); err != nil {
+		cmd := exec.Command("ssh-keygen", "-t", "ed25519", "-N", "", "-C", "psbx-"+s.Name, "-f", priv)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("ssh-keygen: %s", strings.TrimSpace(string(out)))
+		}
+	}
+	_ = os.Chmod(priv, 0o600)
+	_ = os.Chmod(pub, 0o600)
+	s.SSHKey = priv
+	s.SSHPub = pub
+	if s.SSHPort == 0 {
+		port, err := freePort(s.Name)
+		if err != nil {
+			return err
+		}
+		s.SSHPort = port
+	}
+	return nil
+}
+
+func freePort(seed string) (int, error) {
+	sum := sha256.Sum256([]byte(seed))
+	base := int(binary.BigEndian.Uint32(sum[:4]))
+	for i := 0; i < 100; i++ {
+		port := 2300 + (base+i)%100
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			_ = ln.Close()
+			return port, nil
+		}
+	}
+	return 0, fmt.Errorf("no free host port for the sandbox ssh endpoint (2300-2399)")
+}
+
+type SeedResult struct {
+	Path string
+	How  string
+}
+
+// SeedAgentConfig copies host agent config into the sandbox's own directory, so
+// the sandbox can never rewrite host state.
+func SeedAgentConfig(s *Spec, force bool) ([]SeedResult, error) {
+	var out []SeedResult
+	for _, rel := range s.Agent.ConfigPaths {
+		src := filepath.Join(paths.Home(), rel)
+		dst := filepath.Join(paths.SandboxDir(s.Name), "home", rel)
+		if _, err := os.Stat(src); err != nil {
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return out, err
+			}
+			out = append(out, SeedResult{rel, "empty"})
+			continue
+		}
+		if _, err := os.Stat(dst); err == nil && !force {
+			out = append(out, SeedResult{rel, "kept"})
+			continue
+		}
+		if err := os.RemoveAll(dst); err != nil {
+			return out, err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return out, err
+		}
+		if err := copyTree(src, dst); err != nil {
+			out = append(out, SeedResult{rel, "failed: " + err.Error()})
+			continue
+		}
+		out = append(out, SeedResult{rel, "copied"})
+	}
+	return out, nil
+}
+
+func copyTree(src, dst string) error {
+	st, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return copyFile(src, dst, st.Mode().Perm())
+	}
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(src, path)
+		if relErr != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() && (name == "cache" || name == "node_modules" || name == ".git") {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.HasSuffix(name, ".log") {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		return copyFile(path, target, info.Mode().Perm())
+	})
+}
+
+func copyFile(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, in)
+	return err
+}
+
+// Sanitize keeps a sandbox name usable as a container name and hostname.
+func Sanitize(text string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(text)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == '_' || r == '.':
+			if !lastDash {
+				b.WriteRune('-')
+				lastDash = true
+			}
+		default:
+			if !lastDash {
+				b.WriteRune('-')
+				lastDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if out == "" {
+		return "sandbox"
+	}
+	return out
+}
