@@ -281,6 +281,15 @@ psbx run claude -k https://example.com/kit.toml
 Remote kits are fetched once and cached in `~/.local/share/psbx/kits-cache`.
 `psbx completion bash|zsh|fish` prints a completion script.
 
+## Dashboard
+
+```sh
+psbx tui
+```
+
+Arrow keys to select, `enter` attaches, `s` start, `x` stop, `d` delete,
+`r` refresh, `q` quit. No dependencies — ANSI and raw mode only.
+
 ## Declarative environments
 
 ```toml
@@ -319,6 +328,20 @@ psbx mcp enable github --sandbox myproj
 psbx mcp serve github                           # host-side bridge
 psbx mcp snippet github                         # config block for another agent
 ```
+
+The **gateway** is one endpoint that aggregates every enabled server and
+enforces a tool allowlist:
+
+```sh
+psbx mcp gateway --sandbox myproj --port 9100
+psbx mcp policy add echo --sandbox myproj     # empty policy = all tools
+psbx mcp policy ls --sandbox myproj
+```
+
+It answers `initialize`, merges `tools/list` from every enabled server (filtered
+by policy) and routes `tools/call` to the owning server, refusing anything the
+policy does not allow. Point the agent at `127.0.0.1:9100` instead of the
+per-server bridges when you want one endpoint.
 
 `enable` writes the bridge entry into the sandbox's Claude config
 (`socat STDIO TCP:127.0.0.1:<port>`); under TSI the guest's `127.0.0.1` is the

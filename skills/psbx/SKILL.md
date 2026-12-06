@@ -88,6 +88,17 @@ psbx run claude -k github.com/owner/repo/kit.toml
 `-k docker` gives a private podman engine over `/run/podman/podman.sock`; use
 `podman --remote` and `--network=host` (netavark bridge fails in the guest).
 
+## Dashboard and gateway
+
+```sh
+psbx tui                                  # interactive list/attach/start/stop/rm
+psbx mcp gateway --sandbox NAME --port 9100
+psbx mcp policy add TOOL --sandbox NAME   # empty policy = all tools
+```
+
+The gateway aggregates enabled MCP servers behind one endpoint and refuses
+`tools/call` for tools outside the sandbox's policy.
+
 ## Host gotchas on this machine
 
 - `psbx doctor` FAIL on **libkrunfw** means only `.so.6` is installed while

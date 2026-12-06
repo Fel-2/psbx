@@ -189,6 +189,8 @@ func Run(argv []string) int {
 		err = cmdCA()
 	case "completion":
 		err = cmdCompletion(rest)
+	case "tui":
+		err = cmdTUI(a)
 	case "env":
 		err = cmdEnv(a, rest)
 	case "reset":
@@ -237,6 +239,7 @@ func usage() {
   psbx mcp ls|init|enable|serve|snippet
   psbx proxy --allow HOST      egress allowlist proxy
   psbx config                  resolved configuration
+  psbx tui                     interactive dashboard
   psbx env ls|up|down          declarative sandboxes from psbxenv.toml
   psbx settings set K=V        write a config value
   psbx diagnose                write a diagnostics bundle
@@ -1124,6 +1127,73 @@ func cmdMcp(a *Args, rest []string) error {
 		}
 		fmt.Println(mcp.Snippet(rest[1]))
 		return nil
+	case "gateway":
+		sandboxName := a.Str("sandbox")
+		if sandboxName == "" {
+			return fmt.Errorf("psbx mcp gateway --sandbox NAME")
+		}
+		p, err := openPodman()
+		if err != nil {
+			return err
+		}
+		enabled := mcp.EnabledFor(sandboxName)
+		if len(enabled) == 0 {
+			return fmt.Errorf("no mcp servers enabled for %s (psbx mcp enable ...)", sandboxName)
+		}
+		port := a.IntOr("port", 9100)
+		gw := &mcp.Gateway{
+			Podman:  p,
+			Servers: mcp.Servers(),
+			Enabled: enabled,
+			Allow:   mcp.AllowTools(sandboxName),
+		}
+		return gw.Serve(fmt.Sprintf("127.0.0.1:%d", port))
+	case "policy":
+		sandboxName := a.Str("sandbox")
+		if sandboxName == "" {
+			return fmt.Errorf("--sandbox is required")
+		}
+		sub := "ls"
+		if len(rest) > 1 {
+			sub = rest[1]
+		}
+		switch sub {
+		case "ls":
+			tools := mcp.AllowTools(sandboxName)
+			if len(tools) == 0 {
+				fmt.Printf("psbx: %s allows every tool of its enabled servers\n", sandboxName)
+				return nil
+			}
+			for _, tool := range tools {
+				fmt.Println(tool)
+			}
+			return nil
+		case "add", "rm":
+			if len(rest) < 3 {
+				return fmt.Errorf("psbx mcp policy %s TOOL --sandbox NAME", sub)
+			}
+			current := mcp.AllowTools(sandboxName)
+			if sub == "add" {
+				current = append(current, rest[2])
+			} else {
+				var keep []string
+				for _, tool := range current {
+					if tool != rest[2] {
+						keep = append(keep, tool)
+					}
+				}
+				current = keep
+			}
+			if err := mcp.SetAllowTools(sandboxName, current); err != nil {
+				return err
+			}
+			fmt.Printf("psbx: %s policy -> %s\n", sandboxName, strings.Join(mcp.AllowTools(sandboxName), ", "))
+			return nil
+		}
+		return fmt.Errorf("psbx mcp policy ls|add|rm --sandbox NAME")
+	}
+	_ = a
+	{
 	}
 	return fmt.Errorf("psbx mcp ls|init|enable|disable|serve|snippet")
 }

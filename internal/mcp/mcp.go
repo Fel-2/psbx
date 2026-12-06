@@ -57,21 +57,44 @@ func enabledPath(sandbox string) string {
 	return filepath.Join(paths.SandboxDir(sandbox), "mcp.json")
 }
 
-func EnabledFor(sandbox string) []string {
+type state struct {
+	Enabled    []string `json:"enabled"`
+	AllowTools []string `json:"allow_tools,omitempty"`
+}
+
+func readState(sandbox string) state {
+	var st state
 	data, err := os.ReadFile(enabledPath(sandbox))
 	if err != nil {
-		return nil
+		return st
 	}
-	var payload struct {
-		Enabled []string `json:"enabled"`
+	_ = json.Unmarshal(data, &st)
+	return st
+}
+
+func EnabledFor(sandbox string) []string { return readState(sandbox).Enabled }
+
+// AllowTools is the gateway policy for a sandbox; empty means all tools.
+func AllowTools(sandbox string) []string { return readState(sandbox).AllowTools }
+
+func SetAllowTools(sandbox string, tools []string) error {
+	st := readState(sandbox)
+	uniq := map[string]bool{}
+	var list []string
+	for _, tool := range tools {
+		if tool != "" && !uniq[tool] {
+			uniq[tool] = true
+			list = append(list, tool)
+		}
 	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil
-	}
-	return payload.Enabled
+	sort.Strings(list)
+	st.AllowTools = list
+	data, _ := json.MarshalIndent(st, "", "  ")
+	return os.WriteFile(enabledPath(sandbox), data, 0o644)
 }
 
 func SetEnabled(sandbox string, names []string) error {
+	st := readState(sandbox)
 	uniq := map[string]bool{}
 	var list []string
 	for _, n := range names {
@@ -81,7 +104,8 @@ func SetEnabled(sandbox string, names []string) error {
 		}
 	}
 	sort.Strings(list)
-	data, _ := json.MarshalIndent(map[string]any{"enabled": list}, "", "  ")
+	st.Enabled = list
+	data, _ := json.MarshalIndent(st, "", "  ")
 	return os.WriteFile(enabledPath(sandbox), data, 0o644)
 }
 
