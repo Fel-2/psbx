@@ -155,6 +155,11 @@ func (p *Podman) ImageExists(tag string) bool {
 	return err == nil
 }
 
+func (p *Podman) RemoveImage(tag string) error {
+	_, err := p.output("rmi", "-f", tag)
+	return err
+}
+
 // Commit snapshots a container's filesystem into an image.
 func (p *Podman) Commit(container, tag string) error {
 	_, err := p.output("commit", container, tag)

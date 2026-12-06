@@ -38,7 +38,7 @@ var aliases = map[string]string{
 
 var boolFlags = map[string]bool{
 	"quiet": true, "json": true, "force": true, "dry-run": true,
-	"no-workspace": true, "clone": true, "proxy": true, "enforce": true, "transparent": true, "stdin": true, "help": true,
+	"no-workspace": true, "clone": true, "proxy": true, "gpu": true, "enforce": true, "transparent": true, "stdin": true, "help": true,
 	"version": true,
 }
 
@@ -189,6 +189,14 @@ func Run(argv []string) int {
 		err = cmdCA()
 	case "completion":
 		err = cmdCompletion(rest)
+	case "env":
+		err = cmdEnv(a, rest)
+	case "reset":
+		err = cmdReset(a)
+	case "settings":
+		err = cmdSettings(a, rest)
+	case "diagnose":
+		err = cmdDiagnose(a)
 	case "config":
 		err = cmdConfig()
 	case "version":
@@ -229,6 +237,10 @@ func usage() {
   psbx mcp ls|init|enable|serve|snippet
   psbx proxy --allow HOST      egress allowlist proxy
   psbx config                  resolved configuration
+  psbx env ls|up|down          declarative sandboxes from psbxenv.toml
+  psbx settings set K=V        write a config value
+  psbx diagnose                write a diagnostics bundle
+  psbx reset                   delete every sandbox, image and cache
   psbx completion bash|zsh|fish  shell completion
 
 run flags: -n/--name -k/--kit -e/--env --agent --cpus --ram --no-workspace
@@ -305,13 +317,15 @@ func buildSpec(a *Args, rest []string) (*spec.Spec, config.Config, error) {
 		name = defaultName(workspace, agentName)
 	}
 	o := spec.Overrides{
-		Name:    name,
-		Agent:   agentName,
-		CPUs:    a.IntOr("cpus", 0),
-		RAMMiB:  a.IntOr("ram", 0),
-		Env:     env,
-		Command: a.Pass,
-		Clone:   a.Bool("clone"),
+		Name:       name,
+		Agent:      agentName,
+		CPUs:       a.IntOr("cpus", 0),
+		RAMMiB:     a.IntOr("ram", 0),
+		Env:        env,
+		Command:    a.Pass,
+		Clone:      a.Bool("clone"),
+		Workspaces: a.List("workspace"),
+		GPU:        a.Bool("gpu"),
 	}
 	s, err := spec.Build(name, agentName, workspace, kitList, cfg, o)
 	return s, cfg, err
@@ -1167,6 +1181,9 @@ func startProxy(p *podman.Podman, cfg config.Config, extra []string, transparent
 	}
 	ca, err := proxy.LoadOrCreateCA(filepath.Join(paths.ConfigDir(), "ca"))
 	if err != nil {
+		return "", err
+	}
+	if err := proxy.SetUpstream(cfg.Network.UpstreamProxy); err != nil {
 		return "", err
 	}
 	px := &proxy.Proxy{Allow: allow, Addr: addr, Log: logger, CA: ca, Rules: resolveRules(p, cfg)}

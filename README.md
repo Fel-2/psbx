@@ -242,8 +242,13 @@ non-allowlisted host is refused.
 
 ### Honest limits
 
-- TCP 80/443 and DNS (UDP+TCP 53) are redirected. Non-HTTP protocols are not,
-  and DNS filtering only covers queries that go through the redirect.
+- TCP 80/443 and DNS (UDP+TCP 53) are redirected; other ports are not. An
+  all-TCP redirect was tried and does not work here: under TSI the guest's
+  reply traffic looks like new outbound sockets in the container netns, so a
+  blanket DNAT also captures sshd's own replies and kills the sandbox. The only
+  exemption that restored it (allow dport 22) reopens outbound SSH, so
+  port-scoped enforcement is the honest option. Use `[network] allow_tcp_ports`
+  to pass other ports through unproxied.
 - The transparent mode requires `nft` on the host.
 - `psbx exec` sessions do not inherit the container environment (sshd does not
   forward it), so the sentinel is visible to the agent process, not to exec.
@@ -275,6 +280,33 @@ psbx run claude -k https://example.com/kit.toml
 
 Remote kits are fetched once and cached in `~/.local/share/psbx/kits-cache`.
 `psbx completion bash|zsh|fish` prints a completion script.
+
+## Declarative environments
+
+```toml
+# psbxenv.toml
+[[sandbox]]
+name = "api"
+agent = "claude"
+workspace = "~/code/api"
+kits = ["node"]
+cpus = 4
+ram_mib = 3072
+ports = ["8080"]
+clone = true
+```
+
+```sh
+psbx env ls / psbx env up / psbx env down [--file PATH]
+psbx settings set defaults.ram_mib 3072
+psbx diagnose            # tarball of doctor + logs + config
+psbx reset --force       # every sandbox, image, hook and cached kit
+```
+
+Extra workspaces mount alongside the primary one (`--workspace PATH[:GUEST]`,
+repeatable), `~/.agents/skills` is mounted read-only at the same path when it
+exists, `--gpu` adds `krun.gpu_flags` and `/dev/dri`, and
+`[network] upstream_proxy` chains the proxy's own traffic.
 
 ## MCP
 

@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,21 +22,26 @@ const egressScript = `#!/bin/sh
 set -eu
 ADDR="${1:-169.254.169.254:8899}"
 DNS="${2:-169.254.169.254:8898}"
+PORTS="${3:-}"
+ALLOW="${4:-}"
 IP="${ADDR%%:*}"
 nft delete table inet psbx 2>/dev/null || true
 nft add table inet psbx
 nft 'add chain inet psbx out { type nat hook output priority dstnat; policy accept; }'
 nft add rule inet psbx out ip daddr "$IP" accept
-nft add rule inet psbx out tcp dport 80 dnat ip to "$ADDR"
-nft add rule inet psbx out tcp dport 443 dnat ip to "$ADDR"
-nft add rule inet psbx out udp dport 53 dnat ip to "$DNS"
-nft add rule inet psbx out tcp dport 53 dnat ip to "$DNS"
+nft add rule inet psbx out ct state new udp dport 53 dnat ip to "$DNS"
+nft add rule inet psbx out ct state new tcp dport 53 dnat ip to "$DNS"
+for p in $(echo "$ALLOW" | tr ',' ' '); do
+  [ -n "$p" ] && nft add rule inet psbx out tcp dport "$p" accept
+done
+nft add rule inet psbx out ct state new tcp dport 80 dnat ip to "$ADDR"
+nft add rule inet psbx out ct state new tcp dport 443 dnat ip to "$ADDR"
 `
 
 // EnsureEgressHook writes an OCI prestart hook that redirects guest egress to
 // the proxy from inside the container's network namespace. Prestart hooks run
 // before pivot_root, so the host's nft binary is reachable.
-func EnsureEgressHook(addr, dnsAddr string) (string, error) {
+func EnsureEgressHook(addr, dnsAddr string, replyPorts, allowPorts []int) (string, error) {
 	dir := filepath.Join(paths.DataDir(), "hooks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -47,7 +54,7 @@ func EnsureEgressHook(addr, dnsAddr string) (string, error) {
 		"version": "1.0.0",
 		"hook": map[string]any{
 			"path": script,
-			"args": []string{"psbx-egress", addr, dnsAddr},
+			"args": []string{"psbx-egress", addr, dnsAddr, joinInts(replyPorts), joinInts(allowPorts)},
 			"env":  []string{"PATH=/usr/bin:/usr/sbin:/bin:/sbin"},
 		},
 		"when":   map[string]any{"always": true},
@@ -275,6 +282,27 @@ func (p *Proxy) ServeDNS(addr string) error {
 			_, _ = pc.WriteTo(reply[:n], c)
 		}(query, client)
 	}
+}
+
+func joinInts(values []int) string {
+	parts := make([]string, 0, len(values))
+	for _, v := range values {
+		parts = append(parts, strconv.Itoa(v))
+	}
+	return strings.Join(parts, ",")
+}
+
+// SetUpstream chains the proxy's own outbound requests through another proxy.
+func SetUpstream(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	transport.Proxy = http.ProxyURL(u)
+	return nil
 }
 
 // ServeDNSTCP handles the TCP path, which TSI forces via dns-option use-vc.

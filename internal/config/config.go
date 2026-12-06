@@ -29,6 +29,7 @@ type Runtime struct {
 type Sandbox struct {
 	HostnameSuffix string `toml:"hostname_suffix"`
 	GuestHome      string `toml:"guest_home"`
+	Skills         bool   `toml:"skills"`
 }
 
 type Inject struct {
@@ -39,10 +40,12 @@ type Inject struct {
 }
 
 type Network struct {
-	Proxy     bool     `toml:"proxy"`
-	Allow     []string `toml:"allow"`
-	ProxyPort int      `toml:"proxy_port"`
-	Inject    []Inject `toml:"inject"`
+	Proxy         bool     `toml:"proxy"`
+	Allow         []string `toml:"allow"`
+	ProxyPort     int      `toml:"proxy_port"`
+	Inject        []Inject `toml:"inject"`
+	AllowTCPPorts []int    `toml:"allow_tcp_ports"`
+	UpstreamProxy string   `toml:"upstream_proxy"`
 }
 
 type Env struct {
@@ -69,7 +72,7 @@ func defaults() Config {
 			Cgroups:   "disabled",
 			Network:   "pasta:--map-host-loopback=169.254.169.254",
 		},
-		Sandbox: Sandbox{HostnameSuffix: "sbx", GuestHome: "/home/agent"},
+		Sandbox: Sandbox{HostnameSuffix: "sbx", GuestHome: "/home/agent", Skills: true},
 		Mounts:  map[string]string{},
 		Network: Network{ProxyPort: 8899},
 		Env:     Env{Passthrough: []string{"EDITOR", "TZ", "TERM", "LANG"}},

@@ -109,6 +109,7 @@ type Spec struct {
 	Proxy          string
 	Enforce        bool
 	HooksDir       string
+	GPU            bool
 	Ports          []PortBinding
 	SSHPort        int
 	SSHKey         string
@@ -166,14 +167,16 @@ func (s *Spec) Meta() Meta {
 }
 
 type Overrides struct {
-	Name    string
-	Agent   string
-	CPUs    int
-	RAMMiB  int
-	Env     map[string]string
-	Command []string
-	Proxy   string
-	Clone   bool
+	Name       string
+	Agent      string
+	CPUs       int
+	RAMMiB     int
+	Env        map[string]string
+	Command    []string
+	Proxy      string
+	Clone      bool
+	Workspaces []string
+	GPU        bool
 }
 
 // ExpandMount parses "host -> /guest:ro" style kit mount values.
@@ -329,6 +332,27 @@ func Build(name, agentName, workspace string, kitList []kits.Kit, cfg config.Con
 		s.Env["PSBX_CLONE"] = "1"
 		s.Env["PSBX_WORKDIR"] = s.GuestWorkspace
 	}
+	for _, extra := range o.Workspaces {
+		host, guest := extra, ""
+		if idx := strings.Index(extra, ":"); idx > 0 && !strings.HasPrefix(extra, "/") {
+			host, guest = extra[:idx], extra[idx+1:]
+		} else if idx := strings.LastIndex(extra, ":"); idx > 0 && strings.HasPrefix(extra, "/") {
+			host, guest = extra[:idx], extra[idx+1:]
+		}
+		abs, err := filepath.Abs(host)
+		if err != nil {
+			return nil, err
+		}
+		if guest == "" {
+			guest = abs
+		}
+		s.Mounts = append(s.Mounts, Mount{Host: abs, Guest: guest, Mode: "rw"})
+	}
+	if cfg.Sandbox.Skills {
+		if skills := filepath.Join(paths.Home(), ".agents", "skills"); dirExists(skills) {
+			s.Mounts = append(s.Mounts, Mount{Host: skills, Guest: GuestHome + "/.agents/skills", Mode: "ro"})
+		}
+	}
 	for host, guest := range cfg.Mounts {
 		s.Mounts = append(s.Mounts, ExpandMount(host, guest))
 	}
@@ -345,6 +369,7 @@ func Build(name, agentName, workspace string, kitList []kits.Kit, cfg config.Con
 		}
 	}
 	s.Proxy = o.Proxy
+	s.GPU = o.GPU
 	return s, nil
 }
 
@@ -380,6 +405,12 @@ func CreateArgs(s *Spec) []string {
 	if kvm := s.Cfg.Runtime.KVMDevice; kvm != "" {
 		if _, err := os.Stat(kvm); err == nil {
 			args = append(args, "-v", kvm+":"+kvm)
+		}
+	}
+	if s.GPU {
+		args = append(args, "--annotation", "krun.gpu_flags=1")
+		if dirExists("/dev/dri") {
+			args = append(args, "--device", "/dev/dri")
 		}
 	}
 	if s.Cfg.Runtime.DNSUseTCP {
@@ -438,6 +469,11 @@ func CreateArgs(s *Spec) []string {
 }
 
 func nowUnix() int64 { return time.Now().Unix() }
+
+func dirExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
 
 // FromMeta rebuilds a Spec from stored metadata, so a sandbox can be recreated
 // (for example to publish another port) without losing its configuration.
@@ -507,7 +543,11 @@ func PrepareEgress(s *Spec) error {
 			dnsAddr = net.JoinHostPort(host, strconv.Itoa(n+1))
 		}
 	}
-	dir, err := proxy.EnsureEgressHook(addr, dnsAddr)
+	replyPorts := []int{22}
+	for _, pb := range s.Ports {
+		replyPorts = append(replyPorts, pb.Guest)
+	}
+	dir, err := proxy.EnsureEgressHook(addr, dnsAddr, replyPorts, s.Cfg.Network.AllowTCPPorts)
 	if err != nil {
 		return err
 	}
