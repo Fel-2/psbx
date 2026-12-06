@@ -187,6 +187,8 @@ func Run(argv []string) int {
 		err = cmdProxy(a)
 	case "ca":
 		err = cmdCA()
+	case "completion":
+		err = cmdCompletion(rest)
 	case "config":
 		err = cmdConfig()
 	case "version":
@@ -227,6 +229,7 @@ func usage() {
   psbx mcp ls|init|enable|serve|snippet
   psbx proxy --allow HOST      egress allowlist proxy
   psbx config                  resolved configuration
+  psbx completion bash|zsh|fish  shell completion
 
 run flags: -n/--name -k/--kit -e/--env --agent --cpus --ram --no-workspace
            --clone (host repo read-only, agent gets a private clone) -p/--publish

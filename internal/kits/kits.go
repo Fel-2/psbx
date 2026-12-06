@@ -2,12 +2,17 @@
 package kits
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -124,7 +129,62 @@ func readEmbedded(name string) (Kit, bool) {
 	return Kit{}, false
 }
 
+// remoteURL turns https URLs and github.com/owner/repo/path references into a
+// fetchable raw URL.
+func remoteURL(name string) string {
+	if strings.HasPrefix(name, "http://") || strings.HasPrefix(name, "https://") {
+		return name
+	}
+	if !strings.HasPrefix(name, "github.com/") {
+		return ""
+	}
+	parts := strings.SplitN(strings.TrimPrefix(name, "github.com/"), "/", 3)
+	if len(parts) < 3 || parts[2] == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/HEAD/%s", parts[0], parts[1], parts[2])
+}
+
+func fetchRemote(name string) (Kit, error) {
+	url := remoteURL(name)
+	if url == "" {
+		return Kit{}, fmt.Errorf("not a remote kit reference: %s", name)
+	}
+	dir := filepath.Join(paths.DataDir(), "kits-cache")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return Kit{}, err
+	}
+	sum := sha256.Sum256([]byte(url))
+	cache := filepath.Join(dir, hex.EncodeToString(sum[:8])+".toml")
+	if data, err := os.ReadFile(cache); err == nil {
+		return decode(cache, data)
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return Kit{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return Kit{}, fmt.Errorf("fetching %s: %s", url, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return Kit{}, err
+	}
+	if err := os.WriteFile(cache, body, 0o644); err != nil {
+		return Kit{}, err
+	}
+	return decode(cache, body)
+}
+
 func resolve(name string) (Kit, bool) {
+	if remoteURL(name) != "" {
+		if k, err := fetchRemote(name); err == nil {
+			return k, true
+		}
+		return Kit{}, false
+	}
 	if st, err := os.Stat(name); err == nil && !st.IsDir() {
 		data, err := os.ReadFile(name)
 		if err != nil {
@@ -165,6 +225,14 @@ func Load(name string) (Kit, error) {
 }
 
 func load(name string, seen map[string]bool) (Kit, error) {
+	if remoteURL(name) != "" {
+		k, err := fetchRemote(name)
+		if err != nil {
+			return Kit{}, fmt.Errorf("remote kit %s: %w", name, err)
+		}
+		k.Name = strings.TrimSuffix(filepath.Base(strings.TrimPrefix(name, "github.com/")), ".toml")
+		return k, nil
+	}
 	if seen[name] {
 		return Kit{}, fmt.Errorf("kit cycle detected at %q", name)
 	}
