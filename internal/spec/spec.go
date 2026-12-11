@@ -632,16 +632,26 @@ func SeedAgentConfig(s *Spec, force bool) ([]SeedResult, error) {
 	for _, rel := range s.Agent.ConfigPaths {
 		src := filepath.Join(paths.Home(), rel)
 		dst := filepath.Join(paths.SandboxDir(s.Name), "home", rel)
-		if _, err := os.Stat(src); err != nil {
+		srcInfo, err := os.Stat(src)
+		if err != nil {
+			// A stale file where a directory is expected would wedge the
+			// sandbox forever, so clear anything that is not a directory.
+			if dstInfo, statErr := os.Stat(dst); statErr == nil && !dstInfo.IsDir() {
+				_ = os.RemoveAll(dst)
+			}
 			if err := os.MkdirAll(dst, 0o755); err != nil {
 				return out, err
 			}
 			out = append(out, SeedResult{rel, "empty"})
 			continue
 		}
-		if _, err := os.Stat(dst); err == nil && !force {
-			out = append(out, SeedResult{rel, "kept"})
-			continue
+		if dstInfo, statErr := os.Stat(dst); statErr == nil && !force {
+			if dstInfo.IsDir() == srcInfo.IsDir() {
+				out = append(out, SeedResult{rel, "kept"})
+				continue
+			}
+			// Kind mismatch (e.g. an empty file where a directory belongs,
+			// left by an older build): fall through and reseed.
 		}
 		if err := os.RemoveAll(dst); err != nil {
 			return out, err
@@ -650,6 +660,7 @@ func SeedAgentConfig(s *Spec, force bool) ([]SeedResult, error) {
 			return out, err
 		}
 		if err := copyTree(src, dst); err != nil {
+			_ = os.RemoveAll(dst)
 			out = append(out, SeedResult{rel, "failed: " + err.Error()})
 			continue
 		}
@@ -658,39 +669,69 @@ func SeedAgentConfig(s *Spec, force bool) ([]SeedResult, error) {
 	return out, nil
 }
 
+// copyTree copies src to dst following symlinks at every level. Agent config
+// dirs are commonly symlinks (profile switchers, dotfiles), and filepath.WalkDir
+// lstats its root, so a symlinked root was copied as an empty regular file.
 func copyTree(src, dst string) error {
-	st, err := os.Stat(src)
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(resolved)
 	if err != nil {
 		return err
 	}
 	if !st.IsDir() {
-		return copyFile(src, dst, st.Mode().Perm())
+		return copyFile(resolved, dst, st.Mode().Perm())
 	}
-	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+	return copyDir(resolved, dst, map[string]bool{})
+}
+
+// copyDir recurses through src (already symlink-resolved at the root), following
+// symlinked subdirectories. stack holds the canonical dirs on the current path
+// so a symlink loop terminates instead of recursing forever.
+func copyDir(src, dst string, stack map[string]bool) error {
+	real, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return err
+	}
+	if stack[real] {
+		return nil
+	}
+	stack[real] = true
+	defer delete(stack, real)
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		full := filepath.Join(src, name)
+		target := filepath.Join(dst, name)
+		info, err := os.Stat(full)
 		if err != nil {
-			return nil
+			continue // broken symlink or vanished entry: nothing to seed
 		}
-		rel, relErr := filepath.Rel(src, path)
-		if relErr != nil {
-			return nil
+		if info.IsDir() {
+			if skipSeedDir(name) {
+				continue
+			}
+			if err := copyDir(full, target, stack); err != nil {
+				return err
+			}
+			continue
 		}
-		name := d.Name()
-		if d.IsDir() && skipSeedDir(name) {
-			return filepath.SkipDir
+		if skipSeedFile(name) || !info.Mode().IsRegular() {
+			continue
 		}
-		if !d.IsDir() && skipSeedFile(name) {
-			return nil
+		if err := copyFile(full, target, info.Mode().Perm()); err != nil {
+			return err
 		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		return copyFile(path, target, info.Mode().Perm())
-	})
+	}
+	return nil
 }
 
 // Seeding carries credentials and config, never runtime state: a sandbox should
