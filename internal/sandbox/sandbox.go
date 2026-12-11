@@ -221,18 +221,102 @@ func globalArgs(name string) []string {
 	return nil
 }
 
+// isConmonNoise reports podman's placeholder failure for a runtime that died
+// during init, before conmon got the console fd. The real krun/crun error is
+// hidden behind it (fel/psbx#3).
+func isConmonNoise(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "no logs from conmon") || strings.Contains(msg, "conmon bytes")
+}
+
+// parseRuntimeLog extracts the most useful line from crun's oci-log: prefer the
+// last krun error, then the last error-ish line, then the last non-empty line.
+func parseRuntimeLog(data []byte) string {
+	lines := strings.Split(string(data), "\n")
+	pick := ""
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "krun:") {
+			pick = line
+		} else if pick == "" && strings.Contains(strings.ToLower(line), "error") {
+			pick = line
+		} else if pick == "" {
+			pick = line
+		}
+	}
+	if len(pick) > 400 {
+		pick = pick[len(pick)-400:]
+	}
+	return pick
+}
+
+// ociLogDetail reads the runtime log recorded for a container, if present.
+func ociLogDetail(p *podman.Podman, container string) string {
+	info, err := p.Inspect(container, false)
+	if err != nil || info.ID == "" {
+		return ""
+	}
+	graphRoot := ""
+	if podmanInfo, err := p.Info(); err == nil {
+		if store, ok := podmanInfo["store"].(map[string]any); ok {
+			graphRoot, _ = store["graphRoot"].(string)
+		}
+	}
+	if graphRoot == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(graphRoot, "overlay-containers", info.ID, "userdata", "oci-log"))
+	if err != nil {
+		return ""
+	}
+	return parseRuntimeLog(data)
+}
+
+// startWithSurface starts a container and, when podman hides a runtime init
+// failure behind "no logs from conmon", retries once (which surfaces the real
+// krun error) and falls back to the recorded runtime log.
+func startWithSurface(p *podman.Podman, global []string, container string, attached bool) error {
+	var err error
+	if attached {
+		err = p.StartAttachedGlobal(global, container)
+	} else {
+		err = p.StartGlobal(global, container)
+	}
+	if err == nil || !isConmonNoise(err) {
+		return err
+	}
+	if retryErr := p.StartGlobal(global, container); retryErr == nil {
+		if attached {
+			return p.Attach(container)
+		}
+		return nil
+	} else if !isConmonNoise(retryErr) {
+		return retryErr
+	} else if detail := ociLogDetail(p, container); detail != "" {
+		return fmt.Errorf("%v (runtime log: %s)", retryErr, detail)
+	} else {
+		return retryErr
+	}
+}
+
 func Run(p *podman.Podman, s *spec.Spec, quiet bool) error {
 	row, found := Find(p, s.Name)
 	if !found {
 		if err := Create(p, s, false, quiet); err != nil {
 			return err
 		}
-		return p.StartAttachedGlobal(spec.GlobalArgs(s), s.Container())
+		return startWithSurface(p, spec.GlobalArgs(s), s.Container(), true)
 	}
 	if row.Status == "running" {
 		return p.Attach(row.Container)
 	}
-	return p.StartAttachedGlobal(globalArgs(row.Name), row.Container)
+	return startWithSurface(p, globalArgs(row.Name), row.Container, true)
 }
 
 func sshTarget(p *podman.Podman, name string) (Row, int, string, error) {
@@ -311,7 +395,7 @@ func Start(p *podman.Podman, name string) error {
 	if row.Status == "running" {
 		return nil
 	}
-	return p.StartGlobal(globalArgs(row.Name), row.Container)
+	return startWithSurface(p, globalArgs(row.Name), row.Container, false)
 }
 
 func Remove(p *podman.Podman, name string) error {

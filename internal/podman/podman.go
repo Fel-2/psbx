@@ -85,6 +85,7 @@ func (p *Podman) Containers(all bool) ([]Container, error) {
 }
 
 type InspectData struct {
+	ID    string `json:"Id"`
 	State struct {
 		Status   string `json:"Status"`
 		ExitCode int    `json:"ExitCode"`
@@ -134,8 +135,12 @@ func (p *Podman) StartAttachedGlobal(global []string, name string) error {
 	return p.Stream(append(append(append([]string{}, global...), "start", "-ai"), name)...)
 }
 
+// StartGlobal starts detached and captures output, so the caller can inspect
+// and translate podman's error instead of streaming a misleading one.
 func (p *Podman) StartGlobal(global []string, name string) error {
-	return p.Stream(append(append(append([]string{}, global...), "start"), name)...)
+	full := append(append(append([]string{}, global...), "start"), name)
+	_, err := p.output(full...)
+	return err
 }
 func (p *Podman) Attach(name string) error { return p.Stream("attach", name) }
 func (p *Podman) Start(name string) error  { return p.Stream("start", name) }

@@ -343,6 +343,9 @@ func Build(name, agentName, workspace string, kitList []kits.Kit, cfg config.Con
 		if err != nil {
 			return nil, err
 		}
+		if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("extra workspace is not a directory: %s", abs)
+		}
 		if guest == "" {
 			guest = abs
 		}
