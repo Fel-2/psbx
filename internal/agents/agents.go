@@ -55,9 +55,12 @@ var All = []Agent{
 	{
 		Name:        "opencode",
 		Description: "opencode",
-		Install:     []string{"npm install -g opencode-ai"},
-		PostInstall: []string{`cd "$(npm root -g)/opencode-ai" && node postinstall.mjs`},
-		Command:     []string{"opencode"},
+		// v2 is the @opencode/cli package (opencode-ai is the v1 line). Its
+		// postinstall links the right platform binary into bin/, after which
+		// the four bundled platform packages (~1 GB) can be pruned.
+		Install:     []string{"npm install -g @opencode/cli@2"},
+		PostInstall: []string{`OC="$(npm root -g)/@opencode/cli"; cd "$OC" && node postinstall.mjs && rm -rf "$OC/node_modules/@opencode" && "$OC/bin/opencode.exe" --version >/dev/null`},
+		Command:     []string{"opencode", "--auto"},
 		ConfigPaths: []string{".local/share/opencode", ".config/opencode", ".local/state/opencode"},
 		Env: []string{
 			"ANTHROPIC_API_KEY",
