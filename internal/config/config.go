@@ -5,6 +5,8 @@ package config
 import (
 	"os"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 
@@ -63,7 +65,8 @@ type Config struct {
 
 func defaults() Config {
 	return Config{
-		Defaults: Defaults{Agent: "claude", CPUs: 0, RAMMiB: 2048},
+		// RAMMiB 0 means auto-size from host RAM (see DefaultRAMMiB).
+		Defaults: Defaults{Agent: "claude", CPUs: 0, RAMMiB: 0},
 		Runtime: Runtime{
 			Name:      "krun",
 			KVMDevice: "/dev/kvm",
@@ -99,6 +102,47 @@ func Load() (Config, error) {
 }
 
 func NumCPU() int { return runtime.NumCPU() }
+
+// MemTotalMiB reports total host RAM from /proc/meminfo, or 0 if unavailable.
+func MemTotalMiB() int {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				kb, err := strconv.Atoi(fields[1])
+				if err == nil {
+					return kb / 1024
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// AutoRAMMiB sizes the default sandbox to the host: a flat 2048 MiB default
+// thrashes small laptops that also run a desktop. Explicit config wins.
+func AutoRAMMiB() int {
+	switch total := MemTotalMiB(); {
+	case total > 0 && total <= 5120:
+		return 1024
+	case total > 0 && total <= 10240:
+		return 1536
+	default:
+		return 2048
+	}
+}
+
+// DefaultRAMMiB is the effective default guest RAM: explicit config, else auto.
+func (c Config) DefaultRAMMiB() int {
+	if c.Defaults.RAMMiB > 0 {
+		return c.Defaults.RAMMiB
+	}
+	return AutoRAMMiB()
+}
 
 func (c Config) Agent() string {
 	if c.Defaults.Agent == "" {

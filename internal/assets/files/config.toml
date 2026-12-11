@@ -1,7 +1,7 @@
 [defaults]
 agent = "claude"
 cpus = 0
-ram_mib = 2048
+ram_mib = 0  # 0 = auto-size from host RAM (1024 / 1536 / 2048 MiB)
 
 [runtime]
 name = "krun"

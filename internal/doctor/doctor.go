@@ -182,10 +182,7 @@ func Run(p *podman.Podman) []Result {
 
 	total := memInfo("MemTotal")
 	avail := memInfo("MemAvailable")
-	want := cfg.Defaults.RAMMiB
-	if want <= 0 {
-		want = 2048
-	}
+	want := cfg.DefaultRAMMiB()
 	status = OK
 	if avail < want+512 {
 		status = Warn

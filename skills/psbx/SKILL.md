@@ -33,7 +33,8 @@ a running one it attaches to the console.
   unless a kit sets `workspace.path`.
 - Files written in the sandbox come out on the host owned by you (keep-id).
 - The agent runs as uid 1000, not root, even though the container starts as root.
-- RAM comes out of the host: 2 GiB default against ~3.8 GiB free with the
+- RAM comes out of the host: the default is auto-sized (1024/1536/2048 MiB
+  by host RAM) against ~3.8 GiB free with the
   desktop up. Use `-k readonly` or `--ram 1024` for exploratory runs.
 - A sandbox is not disposable unless you `rm` it — stopped sandboxes keep their
   installed packages, images and agent history, and they keep consuming disk.

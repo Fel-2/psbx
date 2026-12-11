@@ -112,6 +112,24 @@ min each). After that, creation is seconds.
 
 ## Everything is slow / the laptop freezes
 
-Memory. A default sandbox wants 2 GiB against ~4 GiB available with the desktop
-up. Use `--ram 1024` or `-k readonly`. zram + earlyoom are assumed (see the
+Memory. The default sandbox is auto-sized from host RAM (1024/1536/2048 MiB
+for ≤5/≤10/>10 GiB hosts; set `defaults.ram_mib` to pin it). Use `--ram` or
+`-k readonly` to go lower. zram + earlyoom are assumed (see the
 machine notes); `psbx doctor` warns when free RAM is below the requested size.
+
+## Sandbox will not start: `no logs from conmon`
+
+If `psbx start` fails with `container create failed (no logs from conmon)`, the
+runtime died during init and podman hid its error — retrying the start surfaces
+it, and psbx now does that retry for you (and reads crun's `oci-log` as a
+fallback). The usual cause is a mount whose source is a file but whose
+destination is a directory in the guest — check kit `[mounts]` — or a
+`workspace.path` that does not exist inside the guest image.
+
+## Seeded config is an empty file / sandbox will not start after a config change
+
+Fixed in the symlink-seeding fix: a symlinked agent config root used to be
+copied as a 0-byte file (WalkDir lstat vs Stat), and the stale destination was
+then "kept" forever. Seeding now follows symlinks at every level and reseeds
+when the destination kind mismatches the source. If you have a sandbox created
+by an older build in that state, `psbx rm NAME` and recreate it.

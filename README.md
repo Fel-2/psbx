@@ -215,7 +215,8 @@ SNI; a direct-IP connection is refused for having no SNI.
 - **`sudo` does not work in the guest** (virtiofs drops setuid). The image is
   built so the agent never needs it.
 - **RAM is the real constraint** on a 7.6 GB laptop: the default sandbox wants
-  2 GiB. Use `--ram` or `-k readonly`.
+  sized to host RAM by default (1024 / 1536 / 2048 MiB; `ram_mib = 0` means
+  auto). Use `--ram` or `-k readonly` to go lower.
 
 Details and threat model: [docs/security.md](docs/security.md).
 

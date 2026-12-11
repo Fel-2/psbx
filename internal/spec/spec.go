@@ -248,13 +248,13 @@ func Build(name, agentName, workspace string, kitList []kits.Kit, cfg config.Con
 		Command:   append([]string{}, agent.Command...),
 		Env:       map[string]string{},
 		CPUs:      cfg.CPUS(),
-		RAMMiB:    cfg.Defaults.RAMMiB,
+		RAMMiB:    cfg.DefaultRAMMiB(),
 		Kits:      kitList,
 		Hostname:  fmt.Sprintf("%s.%s", Sanitize(resolvedName), cfg.Sandbox.HostnameSuffix),
 		Workspace: "",
 	}
 	if s.RAMMiB <= 0 {
-		s.RAMMiB = 2048
+		s.RAMMiB = cfg.DefaultRAMMiB()
 	}
 
 	guestWS := kitWorkspace(kitList)
